@@ -5,7 +5,7 @@
  */
 'use strict';
 
-const APP_VERSION = '1.1.0';
+const APP_VERSION = '1.2.0';
 
 /* ───────── 저장(IndexedDB 키-값) ───────── */
 const KV = (() => {
@@ -67,6 +67,17 @@ async function okxQ(path) {
     const wait = Math.max(0, okxLast + 120 - Date.now()); okxLast = Date.now() + wait; if (wait) await sleep(wait);
     try { return await okxGet(path); } catch (e) { if (!/Too Many|429/i.test(e.message) || t === 2) throw e; await sleep(800 * (t + 1)); }
   }
+}
+
+/* ───────── 알림 스크립트(가격 위치·선물 스캐너 앱과 같은 구글 Apps Script) ───────── */
+async function relayOn() { const c = await KV.get('relay', {}); return !!(c.url && c.key); }
+async function relay(action, extra) {
+  const cfg = await KV.get('relay', {});
+  if (!cfg.url || !cfg.key) throw new Error('청산가 화면 아래에서 알림 스크립트 주소와 앱 키를 먼저 넣어 주세요');
+  let r; try { r = await fetch(cfg.url, { method: 'POST', body: JSON.stringify({ key: cfg.key, action, ...extra }) }); } catch { throw new Error('인터넷 연결이나 스크립트 주소를 확인하세요'); }
+  let d; try { d = JSON.parse(await r.text()); } catch { throw new Error('스크립트 응답을 읽지 못했습니다(주소·배포 확인)'); }
+  if (d.ok === false) throw new Error(d.error === 'denied' ? '앱 키가 스크립트의 APP_KEY와 다릅니다' : d.error || '오류');
+  return d;
 }
 
 /* ───────── 코인 목록(4개 거래소, 하루 두 번 새로) ───────── */
@@ -341,6 +352,10 @@ function scanRow(x, i, sort, T) {
 
 /* ═════════ 📈 차트·매물대 ═════════ */
 const CHART_SYMS = ['BTC', 'ETH', 'SOL', 'XRP', 'BNB', 'DOGE'];
+const CHART_CATS = { major: '🪙 메이저', alt: '📊 알트 상위', fav: '⭐ 내가 많이 본' };
+function chartLists(T, views) {
+  return { major: MAJOR.filter((c) => T.t[c]).slice(0, 12), alt: calmList(T).filter((c) => !MAJOR.includes(c)).slice(0, 12), fav: Object.keys(views || {}).filter((c) => T.t[c]).sort((a, b) => views[b] - views[a]).slice(0, 12) };
+}
 async function viewChart(sym) {
   const live = takeView();
   setTitle(`📈 ${sym} 차트·매물대`);
@@ -348,14 +363,21 @@ async function viewChart(sym) {
   const T = await tickers();
   if (!live()) return;
   if (T.t[sym]) { KV.set('lastChart', sym).then(setChartTab).catch(() => {}); }
+  const views = await KV.get('views', {}); if (T.t[sym]) { views[sym] = (views[sym] || 0) + 1; KV.set('views', views).catch(() => {}); }
+  const CL = chartLists(T, views), saved = await KV.get('chartCat', null);
+  let cat = saved && CL[saved] && CL[saved].includes(sym) ? saved : Object.keys(CL).find((c) => c !== 'fav' && CL[c].includes(sym)) || saved || 'major'; if (!CL[cat]) cat = 'major';
+  if (!live()) return;
   if (!T.t[sym]) { view().innerHTML = `<div class="card errbox">${esc(sym)}: 4개 거래소 무기한 선물에 없는 코인입니다.</div><a class="btn" href="#/c/BTC">비트코인 차트로</a>`; return; }
-  view().innerHTML = `<div class="chips">${CHART_SYMS.filter((s) => T.t[s]).map((s) => `<a class="chip${s === sym ? ' on' : ''}" href="#/c/${s}">${s}</a>`).join('')}${CHART_SYMS.includes(sym) ? '' : `<span class="chip on">${esc(sym)}</span>`}</div>
+  view().innerHTML = `<div class="chips" role="tablist" aria-label="코인 분류">${Object.entries(CHART_CATS).map(([k, v]) => `<button type="button" class="chip${k === cat ? ' on' : ''}" data-ccat="${k}">${v}</button>`).join('')}</div>
+    <div class="chips" id="csyms">${CL[cat].map((s) => `<a class="chip${s === sym ? ' on' : ''}" href="#/c/${s}">${s}${KO[s] ? ' <span style="font-size:11px;opacity:.75">' + esc(KO[s]) + '</span>' : ''}</a>`).join('') || '<span class="muted" style="font-size:13px">아직 본 코인이 없습니다</span>'}${CL[cat].includes(sym) ? '' : `<span class="chip on">${esc(sym)}</span>`}</div>
     <div class="row" style="margin-bottom:8px">${coinSearch(T, 'csearch', '🔍 다른 코인 (예: PEPE)')}</div>
     ${tfSeg(prefs.tf)}
     <div class="card" style="margin-top:10px;padding:8px"><canvas id="cv" class="chart" style="height:340px" aria-label="캔들 차트와 매물대"></canvas>
       <div class="muted" style="font-size:11px;margin-top:4px">빨강 상승·파랑 하락 봉 · <span style="color:#E8A317">EMA20</span> · <span style="color:#8E5CF0">EMA50</span> · <span style="color:#1F9D63">VWAP(그날, UTC 0시부터)</span> · 오른쪽 막대: 매물대(최근 200봉) · <span style="color:#E8A317">━ POC</span> · ┅ 가치영역(VAH·VAL)</div></div>
     <div id="sum"><div class="card"><div class="muted">계산 중…</div></div></div>`;
   bindSearch('csearch', T, (c) => { location.hash = '#/c/' + c; });
+  // 분류를 누르면 그 분류의 첫 코인 차트로(지금 코인이 그 분류에 있으면 그대로)
+  view().querySelectorAll('[data-ccat]').forEach((b) => { b.onclick = async () => { const c = b.dataset.ccat; await KV.set('chartCat', c); if (CL[c].includes(sym)) viewChart(sym); else if (CL[c].length) location.hash = '#/c/' + CL[c][0]; else { view().querySelectorAll('[data-ccat]').forEach((x) => x.classList.toggle('on', x === b)); $('#csyms').innerHTML = '<span class="muted" style="font-size:13px">아직 본 코인이 없습니다. 차트를 열어 보면 여기 모입니다.</span>'; } }; });
   view().querySelectorAll('[name=tf]').forEach((r) => { r.onchange = async () => { prefs.tf = r.value; await KV.set('chartPrefs', prefs); viewChart(sym); }; });
   let A; try { A = await candles(sym, prefs.tf, T); } catch (e) { if (live()) $('#sum').innerHTML = `<div class="card errbox">${esc(e.message)}</div>`; return; }
   if (!live()) return;
@@ -666,6 +688,14 @@ async function viewCalc() {
         <li><b>유지증거금률</b>: 포지션을 유지하려고 최소한 남겨 둬야 하는 비율. 이보다 줄면 청산됩니다. 포지션이 클수록 높아집니다.</li>
         <li><b>손익비</b>: 잃을 돈 대비 노리는 이익. 1:2면 1을 잃을 각오로 2를 노림. 이기는 확률이 절반이 안 돼도 손익비가 좋으면 버틸 수 있음.</li></ul></details>
       <div class="muted" style="font-size:12px;margin-top:6px">청산가는 격리 증거금 기준의 대략값입니다. 실제는 거래소의 단계별 유지증거금·수수료·펀딩비에 따라 다르니 주문 전 거래소 화면으로 확인하세요. 거래소마다 계약 크기가 다르니(예: OKX 비트코인 1계약 = 0.01 BTC) 주문할 때 수량 단위(코인 개수/계약 수/USDT)를 꼭 확인하세요.</div></div>
+    <div class="card"><h2>⭐ 강한 신호 디스코드 알림</h2>
+      <div class="row spread"><span style="font-size:14px">코인 강한 신호 알림</span><label class="row" style="margin:0;color:var(--ink)"><input type="checkbox" id="stAl" style="width:22px;min-height:22px"> 켜기</label></div>
+      <div class="muted" style="font-size:13px;margin-top:4px">매시 정각이 지나 1시간봉이 끝나면, 안정 기준을 통과한 거래 많은 코인에서 ⭐강한 매수·매도 신호가 <b>새로</b> 뜬 코인을 디스코드로 보냅니다. 같은 코인·같은 방향은 하루 한 번만(중복 없음). 시세는 OKX(없으면 바이비트), 상위 봉은 4시간봉. 선물 스캐너의 강한 신호 알림과는 따로 켜고 끕니다.</div><div id="stInfo" class="muted" style="font-size:12px;margin-top:4px"></div></div>
+    <div class="card"><h2>🔔 알림 스크립트 연결</h2>
+      <div class="muted" style="font-size:13px">'가격 위치'·'선물 스캐너' 앱과 같은 구글 Apps Script 웹 앱 주소와 APP_KEY를 넣습니다(이 폰에만 저장).</div>
+      <label for="r_url">스크립트 웹 앱 주소</label><input id="r_url" placeholder="https://script.google.com/macros/s/…/exec" autocomplete="off">
+      <label for="r_key">앱 키 (APP_KEY)</label><input id="r_key" type="password" autocomplete="off">
+      <button class="btn primary block" id="r_save" type="button" style="margin-top:10px">저장하고 연결 확인</button><div id="r_res" style="margin-top:8px"></div></div>
     <div class="card"><h2>앱 정보</h2><div class="muted" style="font-size:13px">코인 스캐너 v${APP_VERSION} · 바이낸스·바이비트·OKX·게이트 공개 시세(키·주문 없음) · 홈 화면에 추가: 크롬 ⋮ → '홈 화면에 추가'<br>계산: 스캐너 점수는 '선물 스캐너' 앱과 같은 식, 매물대는 최근 200봉 거래량 분포, 장세는 일봉 5가지 확인.</div></div>
     <div class="disc">${DISC}</div>`;
   const calc = async () => {
@@ -699,6 +729,30 @@ async function viewCalc() {
   $('#acct').addEventListener('input', riskHint); $('#risk').addEventListener('input', riskHint); riskHint();
   view().querySelectorAll('[name=side]').forEach((el) => { el.onchange = calc; });
   calc();
+  // 알림 스크립트 연결·강한 신호 스위치
+  const cfg = await KV.get('relay', {}); if (!live()) return;
+  $('#r_url').value = cfg.url || ''; $('#r_key').value = cfg.key || '';
+  const showStrong = (d) => {
+    const info = $('#stInfo'), cb = $('#stAl'); if (!info || !cb) return;
+    if (!d.coinStrong) { info.innerHTML = `<span style="color:var(--red)">스크립트 v${d.version}은 코인 알림이 없습니다 — v11 이상이 필요합니다</span>`; cb.checked = false; return; }
+    cb.checked = !!d.coinStrong.enabled; KV.set('coinAlert', { enabled: cb.checked }).catch(() => {});
+    info.textContent = `스크립트 v${d.version} · ${d.coinStrong.enabled ? '켜짐' : '꺼짐'}${d.coinStrong.at ? ' · 마지막 확인 ' + kTime(d.coinStrong.at) : ''} · 오늘 보낸 신호 ${d.coinStrong.sentToday || 0}개`;
+  };
+  $('#stAl').checked = !!(await KV.get('coinAlert', { enabled: false })).enabled;
+  $('#stAl').onchange = async (e) => {
+    if (e.target.checked && !(await relayOn())) { e.target.checked = false; alert('아래 알림 스크립트 연결을 먼저 해 주세요'); return; }
+    try { const d = await relay('saveCoinStrong', { enabled: e.target.checked }); if (d.enabled === undefined) throw new Error('스크립트를 v11 이상으로 바꿔야 합니다'); await KV.set('coinAlert', { enabled: e.target.checked }); toast(e.target.checked ? '코인 강한 신호 알림을 켰습니다' : '코인 강한 신호 알림을 껐습니다'); relay('ping').then(showStrong).catch(() => {}); }
+    catch (err) { e.target.checked = !e.target.checked; alert('저장 실패: ' + err.message); }
+  };
+  $('#r_save').onclick = async () => {
+    const url = $('#r_url').value.trim(), key = $('#r_key').value.trim(), res = (h) => { $('#r_res').innerHTML = h; };
+    if (!/^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(url)) { alert('주소는 https://script.google.com/macros/s/…/exec 모양이어야 합니다'); return; }
+    if (key.length < 8) { alert('앱 키는 8자 이상이어야 합니다'); return; }
+    await KV.set('relay', { url, key }); res('<div class="muted">확인 중…</div>');
+    try { const d = await relay('ping'); showStrong(d); res(`<div class="okbox" style="margin-top:0">✅ 연결됨 · 스크립트 v${d.version} · 디스코드 ${d.discord ? '✅' : '—'}${(d.version || 0) < 11 ? '<br><span style="color:var(--red)">스크립트를 v11 이상으로 바꿔야 코인 알림이 됩니다</span>' : ''}</div>`); }
+    catch (e) { res(`<div class="errbox" style="margin-top:0">${esc(e.message)}</div>`); }
+  };
+  if (await relayOn()) relay('ping').then(showStrong).catch(() => {});
 }
 
 /* ───────── 시작(자동 업데이트) ───────── */
