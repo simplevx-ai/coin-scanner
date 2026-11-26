@@ -5,7 +5,7 @@
  */
 'use strict';
 
-const APP_VERSION = '1.0.1';
+const APP_VERSION = '1.1.0';
 
 /* ───────── 저장(IndexedDB 키-값) ───────── */
 const KV = (() => {
@@ -123,16 +123,17 @@ async function tickers() {
   const out = {};
   for (const [c, u] of Object.entries(U)) {
     const r = {};
-    if (u.bn && B[u.bn]) { const z = B[u.bn]; r.bn = { last: +z.lastPrice / u.bnK, chg: +z.priceChangePercent, vol: +z.quoteVolume }; }
-    if (u.by && Y[u.by]) { const w = Y[u.by], k = u.byK; r.by = { last: +w.lastPrice / k, chg: +w.price24hPcnt * 100, vol: +w.turnover24h, oiUsd: +w.openInterestValue, funding: w.fundingRate === '' ? null : +w.fundingRate, mark: +w.markPrice / k, index: +w.indexPrice / k, next: +w.nextFundingTime, fh: +w.fundingIntervalHour || null }; }
-    if (u.okx && O[u.okx]) { const x = O[u.okx], k = u.okxK; r.okx = { last: +x.last / k, chg: +x.open24h ? ((+x.last / +x.open24h) - 1) * 100 : 0, vol: +x.volCcy24h * +x.last }; }
-    if (u.gt && G[u.gt]) { const x = G[u.gt], k = u.gtK; r.gt = { last: +x.last / k, chg: +x.change_percentage, vol: +x.volume_24h_quote, funding: x.funding_rate === '' ? null : +x.funding_rate, fh: (u.gtFi || 28800) / 3600, mark: +x.mark_price / k, index: +x.index_price / k }; }
+    if (u.bn && B[u.bn]) { const z = B[u.bn]; r.bn = { last: +z.lastPrice / u.bnK, chg: +z.priceChangePercent, vol: +z.quoteVolume, rg: +z.lowPrice ? (+z.highPrice / +z.lowPrice - 1) * 100 : null }; }
+    if (u.by && Y[u.by]) { const w = Y[u.by], k = u.byK; r.by = { last: +w.lastPrice / k, chg: +w.price24hPcnt * 100, vol: +w.turnover24h, oiUsd: +w.openInterestValue, funding: w.fundingRate === '' ? null : +w.fundingRate, mark: +w.markPrice / k, index: +w.indexPrice / k, next: +w.nextFundingTime, fh: +w.fundingIntervalHour || null, rg: +w.lowPrice24h ? (+w.highPrice24h / +w.lowPrice24h - 1) * 100 : null }; }
+    if (u.okx && O[u.okx]) { const x = O[u.okx], k = u.okxK; r.okx = { last: +x.last / k, chg: +x.open24h ? ((+x.last / +x.open24h) - 1) * 100 : 0, vol: +x.volCcy24h * +x.last, rg: +x.low24h ? (+x.high24h / +x.low24h - 1) * 100 : null }; }
+    if (u.gt && G[u.gt]) { const x = G[u.gt], k = u.gtK; r.gt = { last: +x.last / k, chg: +x.change_percentage, vol: +x.volume_24h_quote, funding: x.funding_rate === '' ? null : +x.funding_rate, fh: (u.gtFi || 28800) / 3600, mark: +x.mark_price / k, index: +x.index_price / k, rg: +x.low_24h ? (+x.high_24h / +x.low_24h - 1) * 100 : null }; }
     let ex = EXK.filter((e) => r[e] && r[e].last > 0); if (!ex.length) continue;
     if (ex.length >= 2) {
       const ps = ex.map((e) => r[e].last).sort((p, q) => p - q), ref = r.bn && r.bn.last > 0 ? r.bn.last : ps[Math.floor(ps.length / 2)];
       ex = ex.filter((e) => { const ok = Math.abs(r[e].last / ref - 1) <= 0.25; if (!ok) delete r[e]; return ok; });
     }
     r.ex = ex; r.vol = ex.reduce((a, e) => a + (r[e].vol || 0), 0); r.px = r[ex[0]]; r.g = u.g;
+    r.range = (ex.map((e) => r[e].rg).find((v) => v != null && Number.isFinite(v))) ?? null;
     out[c] = r;
   }
   const data = { t: out, ok: { bn: !!Object.keys(B).length, by: !!Object.keys(Y).length, okx: !!Object.keys(O).length, gt: !!Object.keys(G).length }, at: Date.now() };
@@ -140,6 +141,11 @@ async function tickers() {
   return data;
 }
 const byVol = (T) => Object.keys(T.t).sort((a, b) => T.t[b].vol - T.t[a].vol);
+// 안정적으로 매매할 만한 코인만: 거래가 충분하고 하루 움직임이 지나치지 않은 것(검색·순위·스캐너 모두 이 기준)
+const CALM = { vol: 5e7, chg: 15, range: 20, atr: 10 }; // atr: 일봉 ATR% — 10% 이상(초고변동)은 뺌
+const calmWhy = (tk) => (!tk ? '시세 없음' : tk.vol < CALM.vol ? `거래 적음(24시간 ${money(tk.vol)})` : Math.abs(tk.px.chg) > CALM.chg ? `급등락(24시간 ${pct(tk.px.chg)})` : tk.range != null && tk.range > CALM.range ? `하루 고저 폭 ${tk.range.toFixed(0)}%` : '');
+const isCalm = (tk) => !calmWhy(tk);
+const calmList = (T) => byVol(T).filter((c) => isCalm(T.t[c]));
 
 /* ───────── 봉(캔들) ───────── */
 const TF = {
@@ -219,10 +225,10 @@ const DISC = '📘 정해진 조건으로 계산한 공부용 정보입니다. �
 const scChip = (label, s) => `<span class="scchip s${Math.min(s, 4)}">${label} ${s}/5 ${SCAN.strength(s)}</span>`;
 const tfSeg = (cur) => `<div class="seg" role="radiogroup" aria-label="봉 단위">${Object.entries(TF).map(([k, v]) => `<label><input type="radio" name="tf" value="${k}"${cur === k ? ' checked' : ''}><span>${v.label.replace('봉', '')}</span></label>`).join('')}</div>`;
 // 코인 찾기 입력칸(목록에서 고르거나 이름 입력 → 이동)
-const coinSearch = (T, id, ph) => `<input id="${id}" list="${id}L" placeholder="${ph}" autocomplete="off" autocapitalize="characters" style="width:auto;flex:1;min-width:130px;min-height:32px;padding:4px 10px;border-radius:999px"><datalist id="${id}L">${byVol(T).slice(0, 300).map((c) => `<option value="${c}">${esc(coinName(c, T))}</option>`).join('')}</datalist>`;
+const coinSearch = (T, id, ph) => `<input id="${id}" list="${id}L" placeholder="${ph}" autocomplete="off" autocapitalize="characters" style="width:auto;flex:1;min-width:130px;min-height:32px;padding:4px 10px;border-radius:999px"><datalist id="${id}L">${calmList(T).map((c) => `<option value="${c}">${esc(coinName(c, T))}</option>`).join('')}</datalist>`;
 function bindSearch(id, T, go) {
   const el = $('#' + id); if (!el) return;
-  const fire = () => { const v = el.value.trim().toUpperCase(); if (v && T.t[v]) go(v); else if (v) toast(v + ': 4개 거래소 선물에 없는 코인입니다'); };
+  const fire = () => { const v = el.value.trim().toUpperCase(); if (v && T.t[v]) { const why = calmWhy(T.t[v]); if (why) toast(`⚠️ ${v}: ${why} — 안정 기준 밖이라 목록에선 뺀 코인입니다`); go(v); } else if (v) toast(v + ': 4개 거래소 선물에 없는 코인입니다'); };
   el.addEventListener('change', fire); el.addEventListener('keydown', (e) => { if (e.key === 'Enter') fire(); });
 }
 // 펀딩비는 코인·거래소마다 1·4·8시간마다 정산 → 비교·평균은 8시간 기준으로 환산(그대로 섞으면 1시간 주기 코인이 8배 작게 보임)
@@ -234,7 +240,7 @@ const fr = (x) => (x == null || !Number.isFinite(x) ? '-' : `${x > 0 ? '+' : ''}
 /* ═════════ 📊 스캐너 ═════════ */
 const SORTS = { up: '🔼 반등 포착', dn: '🔽 하락 전환 포착', strong: '⭐ 강한 신호', spike: '📢 거래량 급증', atr: '🌊 변동성' };
 const HIGHER = { '15m': '1H', '30m': '4H', '1H': '4H', '4H': '1D', '1D': null };
-const SETS = { top: '자동 상위 30', major: '메이저', ...GNAME };
+const SETS = { top: '거래량 상위', major: '메이저', alt: '알트코인' };
 async function viewScan() {
   const live = takeView();
   setTitle('📊 코인 스캐너');
@@ -254,7 +260,7 @@ async function viewScan() {
       <b>⭐ 강한 신호</b>: 기본 점수가 4 이상이고, 아래 5가지 확인 중 3가지 이상이 맞을 때만. 매수: 상위 봉(예: 1시간봉이면 4시간봉)도 반등 점수 3 이상 · 지지 가격 위 1 ATR 안 · VWAP 위 · 최근 3봉에 거래량 1.5배 이상 양봉 · RSI 강세 다이버전스. 매도는 그 반대.<br>
       <b>📍 매수(매도) 검토 가격대</b>: 현재가 아래(위) 1.5 ATR 안의 지지(저항) 주변, 근거 2개 이상 겹친 곳 우선. 무효(손절) 가격 = 가격대 밖 1 ATR, 1차 목표 = 가장 가까운 저항(지지).<br>
       <b>펀딩(8시간)</b>: 바이비트·게이트 펀딩비 평균. 코인마다 1·4·8시간마다 정산해서 8시간 기준으로 환산한 값입니다. +면 롱이 숏에게 냄(롱 쏠림), −면 반대. ±0.05% 넘으면 과열 표시.<br>
-      '자동 상위 30'은 바이낸스·바이비트·OKX·게이트 무기한 선물의 24시간 거래 합계가 가장 많은 코인 30개(스테이블코인 제외)입니다. 레이어1·밈·AI 같은 묶음은 바이낸스의 코인 분류를 따르고, 묶음마다 거래가 많은 30개까지 봅니다. 봉 데이터는 바이낸스 → 바이비트 → OKX → 게이트 순.</div></details></div>
+      <b>🛡️ 안정 기준</b>: 4개 거래소 24시간 거래 합계 5천만 달러 이상 · 24시간 등락 ±15% 이내 · 24시간 고저 폭 20% 이내 · 일봉 변동성(ATR) 10% 미만(초고변동 제외)인 코인만 봅니다. 급등락·거래가 적은 코인은 순위·검색 목록에서 뺍니다(스테이블코인·금 연동 토큰도 제외).<br><b>묶음</b>: 거래량 상위 = 안정 기준을 통과한 코인 중 거래가 많은 20개 · 메이저 = 비트코인·이더리움·솔라나·리플 등 대형 코인 · 알트코인 = 메이저를 뺀 거래량 상위 20개. 봉 데이터는 바이낸스 → 바이비트 → OKX → 게이트 순.</div></details></div>
     <div class="disc">바이낸스·바이비트·OKX·게이트 공개 시세 · 자동 주문 없음 · v${APP_VERSION}</div>`;
   view().querySelectorAll('[data-set]').forEach((b) => { b.onclick = async () => { prefs.set = b.dataset.set; await KV.set('scanPrefs', prefs); viewScan(); }; });
   view().querySelectorAll('[name=tf]').forEach((r) => { r.onchange = async () => { prefs.tf = r.value; await KV.set('scanPrefs', prefs); viewScan(); }; });
@@ -263,7 +269,8 @@ async function viewScan() {
   let T; try { T = await tickers(); } catch (e) { if (live()) $('#list').innerHTML = `<div class="card errbox">${esc(e.message)}</div>`; return; }
   if (!live()) return;
   const all = byVol(T);
-  const syms = prefs.set === 'top' ? all.slice(0, 30) : prefs.set === 'major' ? MAJOR.filter((c) => T.t[c]) : all.filter((c) => (T.t[c].g || []).includes(prefs.set)).slice(0, 30);
+  const calm = all.filter((c) => isCalm(T.t[c])), skipped = all.slice(0, 40).filter((c) => !isCalm(T.t[c]));
+  const syms = prefs.set === 'major' ? MAJOR.filter((c) => T.t[c] && isCalm(T.t[c])) : prefs.set === 'alt' ? calm.filter((c) => !MAJOR.includes(c)).slice(0, 30) : calm.slice(0, 30);
   let done = 0;
   const R = await pool(syms, 6, async (s) => {
     const A = await candles(s, prefs.tf, T), a = SCAN.analyze(A.cs, { dayStart: dayStartUtc(), daily: prefs.tf === '1D' });
@@ -275,7 +282,10 @@ async function viewScan() {
     return { s, src: A.src, a, d: d && !d.error ? d : null, tk: T.t[s], hiTf: htf, bz, sz, st };
   });
   if (!live()) return;
-  const rows = R.filter((x) => x && !x.error && x.a && !x.a.error);
+  const ok = R.filter((x) => x && !x.error && x.a && !x.a.error);
+  // 일봉 변동성(ATR)까지 너무 크면 뺌
+  const hot = ok.filter((x) => x.d && x.d.atrPct >= CALM.atr), rows = ok.filter((x) => !hot.includes(x)).slice(0, 20); // 후보 30개 중 변동성 기준을 통과한 거래 많은 20개까지
+  const skipNote = [...skipped.map((c) => `${c}(${calmWhy(T.t[c])})`), ...hot.map((x) => `${x.s}(일봉 변동성 ${x.d.atrPct.toFixed(1)}%)`)];
   var drawList = function () {
     if (!live()) return;
     const key = { up: (x) => x.a.upScore * 10 + (x.st ? x.st.nb : 0) - x.a.dnScore, dn: (x) => x.a.dnScore * 10 + (x.st ? x.st.ns : 0) - x.a.upScore, strong: (x) => (x.st ? Math.max(x.st.strongBuy ? x.st.nb : 0, x.st.strongSell ? x.st.ns : 0) : 0), spike: (x) => x.a.volRatio || 0, atr: (x) => (x.d && x.d.atrPct) || 0 }[prefs.sort] || ((x) => x.a.upScore);
@@ -288,8 +298,8 @@ async function viewScan() {
     }
     if (prefs.sort === 'strong') head = `<div class="muted" style="font-size:13px;margin-bottom:8px">기본 점수 4 이상 + 추가 확인 5가지 중 3가지 이상인 코인만 보여 줍니다.${L.length ? '' : '<br><b>지금은 강한 신호가 없습니다.</b> 확인이 덜 된 신호는 반등·하락 전환 목록에서 보세요.'}</div>`;
     if (prefs.sort === 'spike') head = `<div class="muted" style="font-size:13px;margin-bottom:8px">2배 이상 급증: ${L.filter((x) => x.a.volRatio >= 2).map((x) => `${x.s} ${x.a.volRatio.toFixed(1)}배(${x.a.price >= x.a.open ? '양봉' : '음봉'})`).join(', ') || '없음'}</div>`;
-    const failed = syms.length - rows.length;
-    $('#list').innerHTML = `<div class="card"><h2>${SORTS[prefs.sort] || ''} <span class="muted">(${L.length}개 · ${TF[prefs.tf].label})</span></h2>${head}${L.map((x, i) => scanRow(x, i, prefs.sort, T)).join('') || (prefs.sort === 'strong' ? '' : '<div class="muted">코인이 없습니다.</div>')}${failed > 0 ? `<div class="muted" style="font-size:12px;margin-top:6px">봉이 부족하거나 받지 못한 코인 ${failed}개는 뺐습니다(새로 상장된 코인 등).</div>` : ''}</div>`;
+    const failed = syms.length - ok.length;
+    $('#list').innerHTML = `<div class="card"><h2>${SORTS[prefs.sort] || ''} <span class="muted">(${L.length}개 · ${TF[prefs.tf].label})</span></h2>${head}${L.map((x, i) => scanRow(x, i, prefs.sort, T)).join('') || (prefs.sort === 'strong' ? '' : '<div class="muted">코인이 없습니다.</div>')}${failed > 0 ? `<div class="muted" style="font-size:12px;margin-top:6px">봉이 부족하거나 받지 못한 코인 ${failed}개는 뺐습니다(새로 상장된 코인 등).</div>` : ''}${skipNote.length ? `<details style="margin-top:6px"><summary class="muted" style="font-size:12px">🚫 변동성이 크거나 거래가 적어 뺀 코인 ${skipNote.length}개</summary><div class="muted" style="font-size:12px;margin-top:4px">${skipNote.map(esc).join(' · ')}</div></details>` : ''}</div>`;
   };
   drawList();
   const mk = await pool(['BTC', 'ETH'], 2, async (s) => ({ s, d: SCAN.analyze((await candles(s, '1D', T)).cs, { daily: true }) }));
@@ -357,7 +367,7 @@ async function viewChart(sym) {
   const vp = L.vp, d = a, tk = T.t[sym], px = tk.px, fd = fundOf(tk);
   $('#sum').innerHTML = `<div class="card"><div class="row spread"><b style="font-size:18px">${sym} ${fmt(px.last)}</b><span class="${px.chg > 0 ? 'up' : 'down'}">${pct(px.chg)} (24시간)</span></div>
       <div class="row wrap" style="gap:4px;margin-top:6px">${scChip('🔼반등', a.upScore)}${scChip('🔽하락전환', a.dnScore)}<span class="scchip">RSI ${a.rsi.toFixed(1)}</span><span class="scchip">ATR ${a.atrPct.toFixed(2)}%</span><span class="scchip">거래량 ${a.volRatio ? a.volRatio.toFixed(1) : '-'}배</span>${fd != null ? `<span class="scchip">펀딩(8시간) ${fr(fd)}</span>` : ''}</div>
-      <div class="muted" style="font-size:12px;margin-top:6px">${coinName(sym, T) ? esc(coinName(sym, T)) + ' · ' : ''}봉 ${EX[A.src]} ${TF[prefs.tf].label} ${cs.length}개 · 거래소 ${tk.ex.map((e) => EX[e]).join('·')}</div></div>
+      ${calmWhy(tk) ? `<div class="warnlist" style="font-size:12px">⚠️ 안정 기준 밖 코인: ${esc(calmWhy(tk))}. 갑자기 크게 움직이거나 원하는 가격에 사고팔기 어려울 수 있습니다.</div>` : ""}<div class="muted" style="font-size:12px;margin-top:6px">${coinName(sym, T) ? esc(coinName(sym, T)) + ' · ' : ''}봉 ${EX[A.src]} ${TF[prefs.tf].label} ${cs.length}개 · 거래소 ${tk.ex.map((e) => EX[e]).join('·')}</div></div>
     <div class="card"><h2>🧱 매물대 <span class="muted">(최근 ${Math.min(200, cs.length)}봉 거래량 분포)</span></h2>
       ${vp ? `<div class="grid2" style="font-size:14px"><div>POC(매물 중심) <b>${fmt(vp.poc)}</b></div><div>가치영역 <b>${fmt(vp.val)}~${fmt(vp.vah)}</b></div></div>
       <div style="font-size:14px;margin-top:6px">현재 위치: <b>${esc(L.where)}</b>${L.inLvn ? ' · <span style="color:#B26B00">매물이 적은 빈 구간(빨리 움직이기 쉬움)</span>' : ''}</div>
@@ -473,17 +483,31 @@ async function futCoin(c, T, U, sh) {
   KV.set(key, { at: Date.now(), data: o }).catch(() => {});
   return o;
 }
+// 가격과 미결제(계약 수) 변화로 지금 무슨 일이 일어나는지
 function oiRead(priceChg, oiChg) {
-  if (priceChg == null || oiChg == null) return { t: '판단 자료 부족', c: 'var(--muted)' };
-  if (priceChg > 0.5 && oiChg > 2) return { t: '가격↑ 미결제↑ — 새 매수 유입(상승에 힘이 있음)', c: 'var(--red)' };
-  if (priceChg > 0.5 && oiChg < -2) return { t: '가격↑ 미결제↓ — 숏 청산이 끌어올림(오래 못 갈 수 있음)', c: '#B26B00' };
-  if (priceChg < -0.5 && oiChg > 2) return { t: '가격↓ 미결제↑ — 새 매도 유입(하락에 힘이 있음)', c: 'var(--blue)' };
-  if (priceChg < -0.5 && oiChg < -2) return { t: '가격↓ 미결제↓ — 롱 청산 하락(매도가 지쳐 갈 수 있음)', c: '#B26B00' };
-  return { t: '가격·미결제 변화가 작아 뚜렷하지 않음', c: 'var(--muted)' };
+  if (priceChg == null || oiChg == null) return { k: 'na', s: '자료 부족', t: '판단 자료 부족', c: 'var(--muted)' };
+  if (priceChg > 0.5 && oiChg > 2) return { k: 'newL', s: '새 롱 유입', t: '가격↑ 미결제↑ — 새 롱(매수) 유입, 상승에 힘이 있음', c: 'var(--red)' };
+  if (priceChg > 0.5 && oiChg < -2) return { k: 'sc', s: '숏 커버링', t: '가격↑ 미결제↓ — 숏 커버링(숏이 되사서 정리·숏 청산)이 끌어올림, 새 매수가 없으면 오래 못 갈 수 있음', c: '#B26B00' };
+  if (priceChg < -0.5 && oiChg > 2) return { k: 'newS', s: '새 숏 유입', t: '가격↓ 미결제↑ — 새 숏(매도) 유입, 하락에 힘이 있음', c: 'var(--blue)' };
+  if (priceChg < -0.5 && oiChg < -2) return { k: 'lc', s: '롱 커버링', t: '가격↓ 미결제↓ — 롱 커버링(롱이 팔아서 정리·롱 청산) 하락, 매도가 지쳐 갈 수 있음', c: '#B26B00' };
+  return { k: 'flat', s: '뚜렷하지 않음', t: '가격·미결제 변화가 작아 뚜렷하지 않음', c: 'var(--muted)' };
+}
+const oiPick = (o) => { const b = o.bn || {}, y = o.by || {}, g = o.gt || {}; return b.oiChg != null ? ['바이낸스', b.oiChg] : y.oiChg != null ? ['바이비트', y.oiChg] : g.oiChg != null ? ['게이트', g.oiChg] : ['', null]; };
+// 청산·커버링 요약(코인 한 줄씩)
+function covCard(L) {
+  const line = (o) => {
+    const rd = oiRead(o.px.chg, oiPick(o)[1]), g = o.gt || {}, tot = (g.liqL || 0) + (g.liqS || 0);
+    const liq = g.liqL == null ? '' : tot <= 0 ? ' · 청산 거의 없음' : ` · 청산 롱 ${money(g.liqL)} / 숏 ${money(g.liqS)}${g.liqS > g.liqL * 1.5 ? ' <b class="up">숏이 더 털림</b>' : g.liqL > g.liqS * 1.5 ? ' <b class="down">롱이 더 털림</b>' : ''}`;
+    return `<li><a href="#/f/${o.c}"><b>${o.c}</b></a> <span class="${o.px.chg > 0 ? 'up' : 'down'}">${pct(o.px.chg)}</span> · <b style="color:${rd.c}">${rd.s}</b> <span class="muted">(미결제 ${pct(oiPick(o)[1])})</span>${liq}</li>`;
+  };
+  return `<div class="card"><h2>💥 청산·커버링 요약 <span class="muted">(24시간)</span></h2><ul class="lvl" style="font-size:13px">${L.map(line).join('')}</ul>
+    <div class="muted" style="font-size:12px;line-height:1.6"><b>숏 커버링</b>: 숏(하락 베팅)이 손실을 줄이려 되사거나 강제 청산되며 값이 오르는 것 — 가격↑ 미결제↓. 새 매수 없이 오른 것이라 힘이 빠지면 다시 내리기 쉽습니다.<br>
+      <b>롱 커버링</b>: 롱(상승 베팅)이 팔아서 정리하거나 강제 청산되며 값이 내리는 것 — 가격↓ 미결제↓. 정리가 끝나 가면 하락이 멈추기도 합니다.<br>
+      <b>청산</b>: 증거금이 모자라 거래소가 강제로 포지션을 닫는 것(게이트 기준 금액). 한쪽 청산이 몰리면 그 방향으로 연쇄적으로 크게 움직였다는 뜻이고, 크게 털린 뒤엔 방향이 바뀌기도 합니다.</div></div>`;
 }
 function futCard(o, T) {
   const b = o.bn || {}, y = o.by || {}, k = o.okx || {}, g = o.gt || {}, cols = [b, y, k, g];
-  const oiSrc = b.oiChg != null ? ['바이낸스', b.oiChg] : y.oiChg != null ? ['바이비트', y.oiChg] : g.oiChg != null ? ['게이트', g.oiChg] : ['', null];
+  const oiSrc = oiPick(o);
   const rd = oiRead(o.px.chg, oiSrc[1]), funds = cols.map((q) => f8(q.funding, q.fh)).filter((f) => f != null && Number.isFinite(f));
   const fAvg = funds.length ? funds.reduce((a, v) => a + v, 0) / funds.length : null, fHot = funds.some((f) => Math.abs(f) >= 0.0005);
   const oiSum = cols.reduce((a, q) => a + (q.oiUsd || 0), 0), lsL = [b.ls, y.ls, g.ls].filter((v) => v != null && Number.isFinite(v)), lsWarn = lsL.some((v) => v >= 2.5 || v <= 0.6);
@@ -532,11 +556,12 @@ async function viewFut(one) {
   if (!one) $('#fund').innerHTML = fundBoard(T, U, sh);
   const R = await pool(list, 3, (c) => futCoin(c, T, U, sh));
   if (!live()) return;
-  $('#fut').innerHTML = R.filter((o) => o && !o.error).map((o) => futCard(o, T)).join('') + `<div class="muted" style="font-size:12px;text-align:center">${kTime(Date.now())} 기준 · 3분마다 새로 받음</div>`;
+  const OK = R.filter((o) => o && !o.error);
+  $('#fut').innerHTML = (OK.length ? covCard(OK) : '') + OK.map((o) => futCard(o, T)).join('') + `<div class="muted" style="font-size:12px;text-align:center">${kTime(Date.now())} 기준 · 3분마다 새로 받음</div>`;
 }
 // 거래 많은 60개 중 펀딩비가 가장 높은/낮은 코인(바이낸스·바이비트·게이트 평균)
 function fundBoard(T, U, sh) {
-  const rows = byVol(T).slice(0, 60).map((c) => {
+  const rows = calmList(T).slice(0, 40).map((c) => {
     const tk = T.t[c], u = U[c] || {}, p = u.bn ? sh.prem[u.bn] : null;
     const f = avgOf([p && f8(p.f, (sh.bnFh || {})[u.bn] || 8), tk.by && f8(tk.by.funding, tk.by.fh), tk.gt && f8(tk.gt.funding, tk.gt.fh)]);
     return f != null ? { c, f, chg: tk.px.chg } : null;
@@ -544,7 +569,7 @@ function fundBoard(T, U, sh) {
   if (!rows.length) return '<div class="muted">펀딩비 자료가 없습니다.</div>';
   const hi = rows.slice().sort((a, b) => b.f - a.f).slice(0, 5), lo = rows.slice().sort((a, b) => a.f - b.f).slice(0, 5);
   const li = (x) => `<li><a href="#/f/${x.c}"><b>${x.c}</b></a> <b class="${x.f > 0 ? 'up' : 'down'}">${fr(x.f)}</b> <span class="muted">24시간 ${pct(x.chg)}</span></li>`;
-  return `<h2>🔥 펀딩비 순위 <span class="muted">(거래 많은 60개, 8시간 기준 환산)</span></h2>
+  return `<h2>🔥 펀딩비 순위 <span class="muted">(안정 기준 코인, 8시간 기준 환산)</span></h2>
     <div class="grid2" style="font-size:13px"><div><b class="up">롱 쏠림(높은 순)</b><ul class="lvl">${hi.map(li).join('')}</ul></div><div><b class="down">숏 쏠림(낮은 순)</b><ul class="lvl">${lo.map(li).join('')}</ul></div></div>
     <div class="muted" style="font-size:12px">펀딩비가 크게 + 인 코인은 롱이 몰려 있어 갑자기 떨어지면 롱 청산이 연달아 나기 쉽고, 크게 − 인 코인은 반대로 숏 청산(급등)이 나기 쉽습니다.</div>`;
 }
@@ -600,17 +625,17 @@ function fngCard(L) {
     <div class="muted" style="font-size:11px;display:flex;justify-content:space-between"><span>30일 전</span><span>위 띠: 탐욕 75↑ · 아래 띠: 공포 25↓</span><span>오늘</span></div>`;
 }
 function altCard(T) {
-  const btc = T.t.BTC, alts = byVol(T).filter((c) => c !== 'BTC').slice(0, 30).map((c) => ({ c, chg: T.t[c].px.chg }));
+  const btc = T.t.BTC, alts = calmList(T).filter((c) => c !== 'BTC').slice(0, 30).map((c) => ({ c, chg: T.t[c].px.chg }));
   const up = alts.filter((x) => x.chg > 0).length, beat = btc ? alts.filter((x) => x.chg > btc.px.chg).length : 0, avg = alts.reduce((a, x) => a + x.chg, 0) / (alts.length || 1);
-  const liquid = byVol(T).filter((c) => T.t[c].vol >= 3e7).map((c) => ({ c, chg: T.t[c].px.chg }));
+  const liquid = calmList(T).map((c) => ({ c, chg: T.t[c].px.chg }));
   const gain = liquid.slice().sort((a, b) => b.chg - a.chg).slice(0, 5), lose = liquid.slice().sort((a, b) => a.chg - b.chg).slice(0, 5);
   const li = (x) => `<li><a href="#/c/${x.c}"><b>${x.c}</b></a> <span class="${x.chg > 0 ? 'up' : 'down'}">${pct(x.chg)}</span></li>`;
   const read = !btc ? '' : avg > btc.px.chg + 1 ? '알트가 비트코인보다 강함(돈이 알트로 퍼지는 중)' : avg < btc.px.chg - 1 ? '비트코인이 알트보다 강함(알트 약세)' : '알트와 비트코인이 비슷하게 움직임';
-  return `<h2>🪙 알트코인 흐름 <span class="muted">(거래 많은 알트 30개, 24시간)</span></h2>
+  return `<h2>🪙 알트코인 흐름 <span class="muted">(안정 기준 알트 최대 30개, 24시간)</span></h2>
     <div class="grid2" style="font-size:14px"><div>오른 코인 <b>${up}/${alts.length}</b></div><div>비트코인보다 강한 코인 <b>${beat}/${alts.length}</b></div><div>알트 평균 <b class="${avg > 0 ? 'up' : 'down'}">${pct(avg)}</b></div><div>비트코인 <b class="${btc && btc.px.chg > 0 ? 'up' : 'down'}">${btc ? pct(btc.px.chg) : '-'}</b></div></div>
     ${read ? `<div style="font-size:13px;margin-top:6px"><b>${read}</b></div>` : ''}
     <div class="grid2" style="font-size:13px;margin-top:8px"><div><b class="up">많이 오른 코인</b><ul class="lvl">${gain.map(li).join('')}</ul></div><div><b class="down">많이 내린 코인</b><ul class="lvl">${lose.map(li).join('')}</ul></div></div>
-    <div class="muted" style="font-size:12px">많이 오른·내린 코인은 24시간 거래 3천만 달러 이상만(거래가 적은 코인은 뺌).</div>`;
+    <div class="muted" style="font-size:12px">안정 기준(거래 5천만 달러↑, 등락 ±15%·고저 폭 20% 이내) 안에서 많이 오르고 내린 코인입니다.</div>`;
 }
 
 /* ═════════ 🧮 청산가 계산기 ═════════ */
