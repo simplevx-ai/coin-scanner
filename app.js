@@ -5,7 +5,7 @@
  */
 'use strict';
 
-const APP_VERSION = '1.0.0';
+const APP_VERSION = '1.0.1';
 
 /* ───────── 저장(IndexedDB 키-값) ───────── */
 const KV = (() => {
@@ -43,6 +43,8 @@ const fmt = (p) => {
 };
 const fmtQty = (q) => (!Number.isFinite(q) ? '-' : q >= 1000 ? Math.floor(q).toLocaleString('ko-KR') : q >= 1 ? q.toFixed(3) : q.toPrecision(4));
 const money = (v) => (v == null || !Number.isFinite(v) ? '-' : v >= 1e12 ? (v / 1e12).toFixed(2) + '조 달러' : v >= 1e8 ? (v / 1e8).toFixed(v >= 1e10 ? 0 : 1) + '억 달러' : v >= 1e4 ? Math.round(v / 1e4).toLocaleString('ko-KR') + '만 달러' : Math.round(v) + '달러');
+// 하루 안이면 시각만(24시간제), 그보다 멀면 날짜까지
+const hm = (t) => (t - Date.now() < 86400e3 ? new Date(t).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }) : kTime(t));
 const kTime = (t) => new Date(t).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 async function pool(items, n, fn) { const out = []; let i = 0; await Promise.all(Array.from({ length: n }, async () => { while (i < items.length) { const k = i++; out[k] = await fn(items[k], k).catch((e) => ({ error: e.message })); } })); return out; }
 
@@ -85,7 +87,7 @@ const KO = {
 const coinName = (c, T) => KO[c] || ((T && T.t[c] && T.t[c].g) || []).map((g) => GNAME[g]).join('·');
 // 작은 코인은 1000개 묶음 이름(1000PEPE, SHIB1000) → 코인 이름과 배수(가격은 1개 기준으로 맞춤)
 function norm(raw) {
-  let m = raw.match(/^(1000000|1M|10000|1000)([A-Z].*)$/); if (m) return { c: m[2], k: m[1] === '1M' ? 1e6 : +m[1] };
+  let m = raw.match(/^(1M|1000+)([A-Z].*)$/); if (m) return { c: m[2], k: m[1] === '1M' ? 1e6 : +m[1] };
   m = raw.match(/^(.*[A-Z])(1000)$/); if (m) return { c: m[1], k: 1000 };
   return { c: raw, k: 1 };
 }
@@ -124,8 +126,12 @@ async function tickers() {
     if (u.bn && B[u.bn]) { const z = B[u.bn]; r.bn = { last: +z.lastPrice / u.bnK, chg: +z.priceChangePercent, vol: +z.quoteVolume }; }
     if (u.by && Y[u.by]) { const w = Y[u.by], k = u.byK; r.by = { last: +w.lastPrice / k, chg: +w.price24hPcnt * 100, vol: +w.turnover24h, oiUsd: +w.openInterestValue, funding: w.fundingRate === '' ? null : +w.fundingRate, mark: +w.markPrice / k, index: +w.indexPrice / k, next: +w.nextFundingTime, fh: +w.fundingIntervalHour || null }; }
     if (u.okx && O[u.okx]) { const x = O[u.okx], k = u.okxK; r.okx = { last: +x.last / k, chg: +x.open24h ? ((+x.last / +x.open24h) - 1) * 100 : 0, vol: +x.volCcy24h * +x.last }; }
-    if (u.gt && G[u.gt]) { const x = G[u.gt], k = u.gtK; r.gt = { last: +x.last / k, chg: +x.change_percentage, vol: +x.volume_24h_quote, funding: x.funding_rate === '' ? null : +x.funding_rate, mark: +x.mark_price / k, index: +x.index_price / k }; }
-    const ex = EXK.filter((e) => r[e] && r[e].last > 0); if (!ex.length) continue;
+    if (u.gt && G[u.gt]) { const x = G[u.gt], k = u.gtK; r.gt = { last: +x.last / k, chg: +x.change_percentage, vol: +x.volume_24h_quote, funding: x.funding_rate === '' ? null : +x.funding_rate, fh: (u.gtFi || 28800) / 3600, mark: +x.mark_price / k, index: +x.index_price / k }; }
+    let ex = EXK.filter((e) => r[e] && r[e].last > 0); if (!ex.length) continue;
+    if (ex.length >= 2) {
+      const ps = ex.map((e) => r[e].last).sort((p, q) => p - q), ref = r.bn && r.bn.last > 0 ? r.bn.last : ps[Math.floor(ps.length / 2)];
+      ex = ex.filter((e) => { const ok = Math.abs(r[e].last / ref - 1) <= 0.25; if (!ok) delete r[e]; return ok; });
+    }
     r.ex = ex; r.vol = ex.reduce((a, e) => a + (r[e].vol || 0), 0); r.px = r[ex[0]]; r.g = u.g;
     out[c] = r;
   }
@@ -219,7 +225,10 @@ function bindSearch(id, T, go) {
   const fire = () => { const v = el.value.trim().toUpperCase(); if (v && T.t[v]) go(v); else if (v) toast(v + ': 4개 거래소 선물에 없는 코인입니다'); };
   el.addEventListener('change', fire); el.addEventListener('keydown', (e) => { if (e.key === 'Enter') fire(); });
 }
-const fundOf = (tk) => { const L = [tk.by && tk.by.funding, tk.gt && tk.gt.funding].filter((v) => v != null && Number.isFinite(v)); return L.length ? L.reduce((a, b) => a + b, 0) / L.length : null; };
+// 펀딩비는 코인·거래소마다 1·4·8시간마다 정산 → 비교·평균은 8시간 기준으로 환산(그대로 섞으면 1시간 주기 코인이 8배 작게 보임)
+const f8 = (rate, h) => (rate == null || !Number.isFinite(rate) ? null : rate * (8 / (h > 0 ? h : 8)));
+const avgOf = (L) => { const v = L.filter((x) => x != null && Number.isFinite(x)); return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null; };
+const fundOf = (tk) => avgOf([tk.by && f8(tk.by.funding, tk.by.fh), tk.gt && f8(tk.gt.funding, tk.gt.fh)]);
 const fr = (x) => (x == null || !Number.isFinite(x) ? '-' : `${x > 0 ? '+' : ''}${(x * 100).toFixed(4)}%`);
 
 /* ═════════ 📊 스캐너 ═════════ */
@@ -244,7 +253,7 @@ async function viewScan() {
       <b>🌊 변동성</b>: 일봉 ATR(14)÷가격. 10%↑ 초고변동, 5~10% 고변동, 2~5% 중간, 2% 미만 낮음. 코인은 주식보다 변동성이 커서 대부분 '고변동' 이상으로 나옵니다.<br>
       <b>⭐ 강한 신호</b>: 기본 점수가 4 이상이고, 아래 5가지 확인 중 3가지 이상이 맞을 때만. 매수: 상위 봉(예: 1시간봉이면 4시간봉)도 반등 점수 3 이상 · 지지 가격 위 1 ATR 안 · VWAP 위 · 최근 3봉에 거래량 1.5배 이상 양봉 · RSI 강세 다이버전스. 매도는 그 반대.<br>
       <b>📍 매수(매도) 검토 가격대</b>: 현재가 아래(위) 1.5 ATR 안의 지지(저항) 주변, 근거 2개 이상 겹친 곳 우선. 무효(손절) 가격 = 가격대 밖 1 ATR, 1차 목표 = 가장 가까운 저항(지지).<br>
-      <b>펀딩</b>: 바이비트·게이트 펀딩비 평균. +면 롱이 숏에게 냄(롱 쏠림), −면 반대.<br>
+      <b>펀딩(8시간)</b>: 바이비트·게이트 펀딩비 평균. 코인마다 1·4·8시간마다 정산해서 8시간 기준으로 환산한 값입니다. +면 롱이 숏에게 냄(롱 쏠림), −면 반대. ±0.05% 넘으면 과열 표시.<br>
       '자동 상위 30'은 바이낸스·바이비트·OKX·게이트 무기한 선물의 24시간 거래 합계가 가장 많은 코인 30개(스테이블코인 제외)입니다. 레이어1·밈·AI 같은 묶음은 바이낸스의 코인 분류를 따르고, 묶음마다 거래가 많은 30개까지 봅니다. 봉 데이터는 바이낸스 → 바이비트 → OKX → 게이트 순.</div></details></div>
     <div class="disc">바이낸스·바이비트·OKX·게이트 공개 시세 · 자동 주문 없음 · v${APP_VERSION}</div>`;
   view().querySelectorAll('[data-set]').forEach((b) => { b.onclick = async () => { prefs.set = b.dataset.set; await KV.set('scanPrefs', prefs); viewScan(); }; });
@@ -299,11 +308,11 @@ function scanRow(x, i, sort, T) {
   const a = x.a, d = x.d, tk = x.tk, px = tk.px, st = x.st, fd = fundOf(tk);
   const showBuy = a.upScore >= 3 || sort === 'up' || (st && st.strongBuy), showSell = a.dnScore >= 3 || sort === 'dn' || (st && st.strongSell);
   const badge = st && st.strongBuy ? `<span class="scchip sbuy">🟢 강한 매수 신호 · 확인 ${st.nb}/5</span>` : st && st.strongSell ? `<span class="scchip ssell">🔴 강한 매도 신호 · 확인 ${st.ns}/5</span>` : '';
-  const warn = [d && d.atrJump >= 1.5 ? `⚠️ 변동성 확대(ATR ${d.atrJump.toFixed(1)}배)` : '', a.volRatio >= 2 ? `📢 거래량 ${a.volRatio.toFixed(1)}배(${a.price >= a.open ? '양봉' : '음봉'})` : '', fd != null && Math.abs(fd) >= 0.0005 ? `🔥 펀딩비 ${fr(fd)} (${fd > 0 ? '롱' : '숏'} 과열)` : ''].filter(Boolean).join(' · ');
+  const warn = [d && d.atrJump >= 1.5 ? `⚠️ 변동성 확대(ATR ${d.atrJump.toFixed(1)}배)` : '', a.volRatio >= 2 ? `📢 거래량 ${a.volRatio.toFixed(1)}배(${a.price >= a.open ? '양봉' : '음봉'})` : '', fd != null && Math.abs(fd) >= 0.0005 ? `🔥 펀딩비 ${fr(fd)}(8시간 환산, ${fd > 0 ? '롱' : '숏'} 과열)` : ''].filter(Boolean).join(' · ');
   const ck = (L) => `<ul class="checks">${L.map((c) => `<li>${c.ok ? '✅' : '⬜'} ${esc(c.name)}</li>`).join('')}</ul>`;
   return `<details class="scrow"><summary>
       <div class="row spread"><span><b>${i + 1}. ${x.s}</b> <span class="muted" style="font-size:12px">${esc(coinName(x.s, T))}</span></span><span class="${px.chg > 0 ? 'up' : px.chg < 0 ? 'down' : ''}" style="font-size:13px">${fmt(px.last)} ${pct(px.chg)}</span></div>
-      <div class="row wrap" style="gap:4px;margin-top:4px">${scChip('🔼반등', a.upScore)}${scChip('🔽하락전환', a.dnScore)}<span class="scchip">거래량 ${a.volRatio != null ? a.volRatio.toFixed(1) + '배' : '-'}</span><span class="scchip">${SCAN.volClass(d && d.atrPct)} ${d && d.atrPct ? d.atrPct.toFixed(1) + '%' : ''}</span>${d ? `<span class="scchip ${d.trend === 'up' ? 'tup' : d.trend === 'down' ? 'tdn' : ''}">일봉 ${d.trend === 'up' ? '상승' : d.trend === 'down' ? '하락' : '횡보'}</span>` : ''}${fd != null ? `<span class="scchip">펀딩 ${fr(fd)}</span>` : ''}</div>
+      <div class="row wrap" style="gap:4px;margin-top:4px">${scChip('🔼반등', a.upScore)}${scChip('🔽하락전환', a.dnScore)}<span class="scchip">거래량 ${a.volRatio != null ? a.volRatio.toFixed(1) + '배' : '-'}</span><span class="scchip">${SCAN.volClass(d && d.atrPct)} ${d && d.atrPct ? d.atrPct.toFixed(1) + '%' : ''}</span>${d ? `<span class="scchip ${d.trend === 'up' ? 'tup' : d.trend === 'down' ? 'tdn' : ''}">일봉 ${d.trend === 'up' ? '상승' : d.trend === 'down' ? '하락' : '횡보'}</span>` : ''}${fd != null ? `<span class="scchip">펀딩(8시간) ${fr(fd)}</span>` : ''}</div>
       ${warn ? `<div style="font-size:12px;margin-top:3px;color:#B26B00">${warn}</div>` : ''}
       ${badge ? `<div style="margin-top:4px">${badge}</div>` : ''}
       ${showBuy && x.bz && (sort !== 'dn') ? zoneBox(x.bz, 'buy') : ''}${showSell && x.sz && (sort === 'dn' || (st && st.strongSell)) ? zoneBox(x.sz, 'sell') : ''}</summary>
@@ -347,8 +356,8 @@ async function viewChart(sym) {
   const lvRow = (x, kind) => `<li><b class="${kind === 'res' ? 'up' : 'down'}">${fmt(x.p)}</b> <span class="muted">(${pct(x.dist)})</span> ${x.labels.map(esc).join(' · ')}${x.n >= 2 ? ' <b>★</b>' : ''}</li>`;
   const vp = L.vp, d = a, tk = T.t[sym], px = tk.px, fd = fundOf(tk);
   $('#sum').innerHTML = `<div class="card"><div class="row spread"><b style="font-size:18px">${sym} ${fmt(px.last)}</b><span class="${px.chg > 0 ? 'up' : 'down'}">${pct(px.chg)} (24시간)</span></div>
-      <div class="row wrap" style="gap:4px;margin-top:6px">${scChip('🔼반등', a.upScore)}${scChip('🔽하락전환', a.dnScore)}<span class="scchip">RSI ${a.rsi.toFixed(1)}</span><span class="scchip">ATR ${a.atrPct.toFixed(2)}%</span><span class="scchip">거래량 ${a.volRatio ? a.volRatio.toFixed(1) : '-'}배</span>${fd != null ? `<span class="scchip">펀딩 ${fr(fd)}</span>` : ''}</div>
-      <div class="muted" style="font-size:12px;margin-top:6px">${esc(coinName(sym, T))} · 봉 ${EX[A.src]} ${TF[prefs.tf].label} ${cs.length}개 · 거래소 ${tk.ex.map((e) => EX[e]).join('·')}</div></div>
+      <div class="row wrap" style="gap:4px;margin-top:6px">${scChip('🔼반등', a.upScore)}${scChip('🔽하락전환', a.dnScore)}<span class="scchip">RSI ${a.rsi.toFixed(1)}</span><span class="scchip">ATR ${a.atrPct.toFixed(2)}%</span><span class="scchip">거래량 ${a.volRatio ? a.volRatio.toFixed(1) : '-'}배</span>${fd != null ? `<span class="scchip">펀딩(8시간) ${fr(fd)}</span>` : ''}</div>
+      <div class="muted" style="font-size:12px;margin-top:6px">${coinName(sym, T) ? esc(coinName(sym, T)) + ' · ' : ''}봉 ${EX[A.src]} ${TF[prefs.tf].label} ${cs.length}개 · 거래소 ${tk.ex.map((e) => EX[e]).join('·')}</div></div>
     <div class="card"><h2>🧱 매물대 <span class="muted">(최근 ${Math.min(200, cs.length)}봉 거래량 분포)</span></h2>
       ${vp ? `<div class="grid2" style="font-size:14px"><div>POC(매물 중심) <b>${fmt(vp.poc)}</b></div><div>가치영역 <b>${fmt(vp.val)}~${fmt(vp.vah)}</b></div></div>
       <div style="font-size:14px;margin-top:6px">현재 위치: <b>${esc(L.where)}</b>${L.inLvn ? ' · <span style="color:#B26B00">매물이 적은 빈 구간(빨리 움직이기 쉬움)</span>' : ''}</div>
@@ -413,8 +422,9 @@ const FUT_SYMS = ['BTC', 'ETH', 'SOL', 'XRP', 'DOGE', 'BNB'];
 async function futShared() {
   const hit = await KV.get('fsh', null);
   if (hit && Date.now() - hit.at < 3 * 60e3) return hit.data;
-  const [p, oi, mk] = await Promise.allSettled([bnGet('/fapi/v1/premiumIndex'), okxGet('/public/open-interest?instType=SWAP'), okxGet('/public/mark-price?instType=SWAP')]);
-  const data = { prem: {}, okOi: {}, okMark: {} };
+  const [p, oi, mk, fi] = await Promise.allSettled([bnGet('/fapi/v1/premiumIndex'), okxGet('/public/open-interest?instType=SWAP'), okxGet('/public/mark-price?instType=SWAP'), bnGet('/fapi/v1/fundingInfo')]);
+  const data = { prem: {}, okOi: {}, okMark: {}, bnFh: {} };
+  if (fi.status === 'fulfilled' && Array.isArray(fi.value)) fi.value.forEach((r) => { if (+r.fundingIntervalHours) data.bnFh[r.symbol] = +r.fundingIntervalHours; });
   if (p.status === 'fulfilled' && Array.isArray(p.value)) p.value.forEach((r) => { data.prem[r.symbol] = { mark: +r.markPrice, index: +r.indexPrice, f: r.lastFundingRate === '' ? null : +r.lastFundingRate, next: +r.nextFundingTime }; });
   if (oi.status === 'fulfilled') oi.value.forEach((r) => { data.okOi[r.instId] = +r.oiUsd; });
   if (mk.status === 'fulfilled') mk.value.forEach((r) => { data.okMark[r.instId] = +r.markPx; });
@@ -428,7 +438,7 @@ async function futCoin(c, T, U, sh) {
   const jobs = [];
   if (u.bn && tk.bn) {
     const s = u.bn, k = u.bnK, y = {}, p = sh.prem[s]; o.bn = y;
-    if (p) { y.mark = p.mark / k; y.index = p.index / k; y.funding = p.f; y.next = p.next; if (p.index) y.premium = ((p.mark / p.index) - 1) * 100; }
+    if (p) { y.mark = p.mark / k; y.index = p.index / k; y.funding = p.f; y.next = p.next; y.fh = (sh.bnFh || {})[s] || 8; if (p.index) y.premium = ((p.mark / p.index) - 1) * 100; }
     jobs.push(bnGet(`/futures/data/openInterestHist?symbol=${s}&period=1h&limit=25`).then((h) => { if (h.length) { y.oiUsd = +h[h.length - 1].sumOpenInterestValue; const a0 = +h[0].sumOpenInterest, a1 = +h[h.length - 1].sumOpenInterest; y.oiChg = a0 ? ((a1 / a0) - 1) * 100 : null; } }).catch(() => {}));
     jobs.push(bnGet(`/futures/data/globalLongShortAccountRatio?symbol=${s}&period=1h&limit=1`).then((r) => { if (r.length) { y.ls = +r[0].longShortRatio; y.longPct = +r[0].longAccount * 100; } }).catch(() => {}));
     jobs.push(bnGet(`/futures/data/takerlongshortRatio?symbol=${s}&period=1h&limit=4`).then((r) => { if (r.length) { const b = r.reduce((a, z) => a + +z.buyVol, 0), sl = r.reduce((a, z) => a + +z.sellVol, 0); y.taker = sl ? b / sl : null; } }).catch(() => {}));
@@ -442,7 +452,7 @@ async function futCoin(c, T, U, sh) {
   if (u.okx && tk.okx) {
     const id = u.okx, k = u.okxK, x = { oiUsd: sh.okOi[id] || null, mark: sh.okMark[id] ? sh.okMark[id] / k : null }; o.okx = x;
     jobs.push((async () => {
-      try { const f = (await okxQ(`/public/funding-rate?instId=${id}`))[0]; x.funding = +f.fundingRate; x.next = +f.fundingTime; } catch { /* 없음 */ }
+      try { const f = (await okxQ(`/public/funding-rate?instId=${id}`))[0]; x.funding = +f.fundingRate; x.next = +f.fundingTime; if (+f.nextFundingTime > +f.fundingTime) x.fh = Math.round((+f.nextFundingTime - +f.fundingTime) / 3600e3); } catch { /* 없음 */ }
       try { const ix = (await okxQ(`/market/index-tickers?instId=${id.replace('-SWAP', '')}`))[0]; if (ix) x.index = +ix.idxPx / k; } catch { /* 없음 */ }
       if (x.mark && x.index) x.premium = ((x.mark / x.index) - 1) * 100;
     })());
@@ -474,7 +484,7 @@ function oiRead(priceChg, oiChg) {
 function futCard(o, T) {
   const b = o.bn || {}, y = o.by || {}, k = o.okx || {}, g = o.gt || {}, cols = [b, y, k, g];
   const oiSrc = b.oiChg != null ? ['바이낸스', b.oiChg] : y.oiChg != null ? ['바이비트', y.oiChg] : g.oiChg != null ? ['게이트', g.oiChg] : ['', null];
-  const rd = oiRead(o.px.chg, oiSrc[1]), funds = cols.map((q) => q.funding).filter((f) => f != null && Number.isFinite(f));
+  const rd = oiRead(o.px.chg, oiSrc[1]), funds = cols.map((q) => f8(q.funding, q.fh)).filter((f) => f != null && Number.isFinite(f));
   const fAvg = funds.length ? funds.reduce((a, v) => a + v, 0) / funds.length : null, fHot = funds.some((f) => Math.abs(f) >= 0.0005);
   const oiSum = cols.reduce((a, q) => a + (q.oiUsd || 0), 0), lsL = [b.ls, y.ls, g.ls].filter((v) => v != null && Number.isFinite(v)), lsWarn = lsL.some((v) => v >= 2.5 || v <= 0.6);
   const lsv = (q) => (q.ls != null && Number.isFinite(q.ls) ? `${q.ls.toFixed(2)} (롱 ${q.longPct.toFixed(0)}%)` : '-');
@@ -482,13 +492,13 @@ function futCard(o, T) {
   const row = (label, f) => `<tr><td>${label}</td>${[o.bn, o.by, o.okx, o.gt].map((q) => cell(q, f)).join('')}</tr>`;
   const liq = g.liqL != null ? `<div style="font-size:13px;margin-top:6px">💥 24시간 청산(게이트): 롱 <b class="down">${money(g.liqL)}</b> · 숏 <b class="up">${money(g.liqS)}</b>${g.liqL + g.liqS > 0 ? ` <span class="muted">(${g.liqL > g.liqS * 1.5 ? '롱이 더 많이 청산됨 — 하락에 롱이 털림' : g.liqS > g.liqL * 1.5 ? '숏이 더 많이 청산됨 — 상승에 숏이 털림' : '양쪽 비슷'})</span>` : ''}</div>` : '';
   return `<div class="card"><div class="row spread"><b style="font-size:16px">${o.c} <span class="muted" style="font-size:12px">${esc(coinName(o.c, T))}</span></b><span class="${o.px.chg > 0 ? 'up' : 'down'}">${fmt(o.px.last)} ${pct(o.px.chg)}</span></div>
-    <div style="font-size:13px;margin-top:6px;color:${rd.c}"><b>${esc(rd.t)}</b> <span class="muted">(${oiSrc[0]} 미결제 24시간 ${pct(oiSrc[1])})</span></div>
-    <div class="grid2" style="font-size:13px;margin-top:6px"><div>미결제 합계 <b>${oiSum ? money(oiSum) : '-'}</b></div><div>펀딩비 평균 <b class="${fAvg > 0 ? 'up' : fAvg < 0 ? 'down' : ''}">${fr(fAvg)}</b></div></div>
+    <div style="font-size:13px;margin-top:6px;color:${rd.c}"><b>${esc(rd.t)}</b> <span class="muted">(${oiSrc[0] ? `${oiSrc[0]} 미결제 24시간 ${pct(oiSrc[1])}` : '미결제 변화 자료 없음'})</span></div>
+    <div class="grid2" style="font-size:13px;margin-top:6px"><div>미결제 합계 <b>${oiSum ? money(oiSum) : '-'}</b></div><div>펀딩비 평균<span class="muted" style="font-size:11px">(8시간 환산)</span> <b class="${fAvg > 0 ? 'up' : fAvg < 0 ? 'down' : ''}">${fr(fAvg)}</b></div></div>
     <div class="tblwrap"><table class="md" style="margin-top:6px"><thead><tr><th></th><th>바이낸스</th><th>바이비트</th><th>OKX</th><th>게이트</th></tr></thead><tbody>
       ${row('미결제약정', (q) => (q.oiUsd ? money(q.oiUsd) : '-'))}
-      ${row('펀딩비', (q) => fr(q.funding) + (q.fh && q.fh !== 8 ? ` <span class="muted">(${q.fh}시간마다)</span>` : ''))}
+      ${row('펀딩비<br><span class="muted" style="font-size:11px">(정산 주기)</span>', (q) => fr(q.funding) + (q.fh ? ` <span class="muted">(${q.fh}시간)</span>` : ''))}
       ${row('괴리율', (q) => pct(q.premium, 3))}
-      ${row('다음 정산', (q) => (q.next ? kTime(q.next) : '-'))}
+      ${row('다음 정산', (q) => (q.next ? hm(q.next) : '-'))}
       ${row('미결제 24시간<br><span class="muted" style="font-size:11px">(계약 수)</span>', (q) => pct(q.oiChg))}
       ${row('롱/숏 계좌', (q) => lsv(q))}
       ${row('매수/매도(4시간)', (q) => (q.taker != null && Number.isFinite(q.taker) ? q.taker.toFixed(2) : '-'))}</tbody></table></div>
@@ -509,7 +519,7 @@ async function viewFut(one) {
     <div id="fut"><div class="card"><div class="muted">미결제약정·펀딩비·롱숏 비율·청산을 받는 중…</div></div></div>
     <div class="card"><details><summary><b>지표 읽는 법</b></summary><ul class="steps" style="font-size:13px;margin-top:6px">
       <li><b>미결제약정(OI)</b>: 아직 정리되지 않은 선물 계약의 총액. 가격과 함께 늘면 새 돈이 그 방향으로 들어오는 것, 줄면 기존 포지션이 정리되는 것. '미결제 24시간'은 달러 금액이 아니라 <b>계약 수(코인 개수)</b> 기준이라 가격이 올라 저절로 커지는 부분은 빠져 있습니다.</li>
-      <li><b>펀딩비</b>: 선물값을 현물에 붙여 두려고 롱·숏이 서로 주고받는 돈(보통 8시간마다, 코인에 따라 4·1시간). +면 롱이 숏에게 냄(롱 쏠림), −면 반대. ±0.05% 넘으면 한쪽 과열로 봅니다.</li>
+      <li><b>펀딩비</b>: 선물값을 현물에 붙여 두려고 롱·숏이 서로 주고받는 돈(보통 8시간마다, 코인에 따라 4·1시간). +면 롱이 숏에게 냄(롱 쏠림), −면 반대. ±0.05% 넘으면 한쪽 과열로 봅니다. 코인마다 정산 주기가 달라서 <b>평균과 순위는 8시간 기준으로 환산</b>한 값입니다(1시간마다 0.01%면 8시간 기준 0.08%).</li>
       <li><b>괴리율</b>: 선물 표시가격이 현물 지수보다 얼마나 비싼지. +면 선물 쪽이 낙관적, −면 비관적.</li>
       <li><b>롱/숏 계좌 비율</b>(바이낸스·바이비트·게이트): 롱 계좌 수 ÷ 숏 계좌 수. 한쪽으로 크게 쏠리면 반대로 흔들릴 위험(쏠린 쪽 청산)이 큼.</li>
       <li><b>매수/매도 비율</b>(바이낸스·게이트, 최근 4시간): 시장가로 산 양 ÷ 판 양. 1보다 크면 사는 쪽이 더 급함.</li>
@@ -528,13 +538,13 @@ async function viewFut(one) {
 function fundBoard(T, U, sh) {
   const rows = byVol(T).slice(0, 60).map((c) => {
     const tk = T.t[c], u = U[c] || {}, p = u.bn ? sh.prem[u.bn] : null;
-    const L = [p && p.f, tk.by && tk.by.funding, tk.gt && tk.gt.funding].filter((v) => v != null && Number.isFinite(v));
-    return L.length ? { c, f: L.reduce((a, v) => a + v, 0) / L.length, chg: tk.px.chg } : null;
+    const f = avgOf([p && f8(p.f, (sh.bnFh || {})[u.bn] || 8), tk.by && f8(tk.by.funding, tk.by.fh), tk.gt && f8(tk.gt.funding, tk.gt.fh)]);
+    return f != null ? { c, f, chg: tk.px.chg } : null;
   }).filter(Boolean);
   if (!rows.length) return '<div class="muted">펀딩비 자료가 없습니다.</div>';
   const hi = rows.slice().sort((a, b) => b.f - a.f).slice(0, 5), lo = rows.slice().sort((a, b) => a.f - b.f).slice(0, 5);
   const li = (x) => `<li><a href="#/f/${x.c}"><b>${x.c}</b></a> <b class="${x.f > 0 ? 'up' : 'down'}">${fr(x.f)}</b> <span class="muted">24시간 ${pct(x.chg)}</span></li>`;
-  return `<h2>🔥 펀딩비 순위 <span class="muted">(거래 많은 60개)</span></h2>
+  return `<h2>🔥 펀딩비 순위 <span class="muted">(거래 많은 60개, 8시간 기준 환산)</span></h2>
     <div class="grid2" style="font-size:13px"><div><b class="up">롱 쏠림(높은 순)</b><ul class="lvl">${hi.map(li).join('')}</ul></div><div><b class="down">숏 쏠림(낮은 순)</b><ul class="lvl">${lo.map(li).join('')}</ul></div></div>
     <div class="muted" style="font-size:12px">펀딩비가 크게 + 인 코인은 롱이 몰려 있어 갑자기 떨어지면 롱 청산이 연달아 나기 쉽고, 크게 − 인 코인은 반대로 숏 청산(급등)이 나기 쉽습니다.</div>`;
 }
@@ -563,7 +573,7 @@ async function viewMarket() {
   cached('cg', 10 * 60e3, async () => { const j = await getJ('https://api.coingecko.com/api/v3/global', 'CoinGecko'); const d = j.data; if (!d) throw new Error('CoinGecko: 잠시 뒤 다시(요청 제한)'); return { cap: d.total_market_cap.usd, vol: d.total_volume.usd, chg: d.market_cap_change_percentage_24h_usd, btc: d.market_cap_percentage.btc, eth: d.market_cap_percentage.eth }; })
     .then((d) => { if (live()) $('#cap').innerHTML = `<h2>🌐 전체 코인 시장</h2><div class="grid2" style="font-size:14px"><div>시가총액 <b>${money(d.cap)}</b> <span class="${d.chg > 0 ? 'up' : 'down'}">${pct(d.chg)}</span></div><div>24시간 거래 <b>${money(d.vol)}</b></div><div>비트코인 도미넌스 <b>${d.btc.toFixed(1)}%</b></div><div>이더리움 비중 <b>${d.eth.toFixed(1)}%</b></div></div>`; })
     .catch((e) => { if (live()) $('#cap').innerHTML = `<div class="errbox" style="margin-top:0">${esc(e.message)}</div>`; });
-  let T; try { T = await tickers(); } catch (e) { if (live()) { $('#reg').innerHTML = `<div class="card errbox">${esc(e.message)}</div>`; $('#alt').innerHTML = ''; } return; }
+  let T; try { T = await tickers(); } catch (e) { if (live()) { $('#reg').innerHTML = `<div class="card errbox">${esc(e.message)}</div>`; $('#alt').hidden = true; } return; }
   if (!live()) return;
   $('#alt').innerHTML = altCard(T);
   const R = await pool(['BTC', 'ETH'], 2, async (c) => { const A = await candles(c, '1D', T); return { c, rs: NQ.regimeSeries(A.cs).filter(Boolean), a: SCAN.analyze(A.cs, { daily: true }) }; });
@@ -644,7 +654,7 @@ async function viewCalc() {
     const riskAmt = acct * risk / 100, qty = riskAmt / dist, notional = qty * entry, margin = notional / lev;
     const mmr = (Number.isFinite(mmrIn) ? mmrIn : 0.5) / 100, liq = side === 'long' ? entry * (1 - 1 / lev + mmr) : entry * (1 + 1 / lev - mmr);
     const target = side === 'long' ? entry + dist * rr : entry - dist * rr, stopPct = (dist / entry) * 100;
-    const liqFirst = side === 'long' ? liq >= stop : liq <= stop, maxLev = Math.floor(1 / (stopPct / 100 + mmr));
+    const liqFirst = side === 'long' ? liq >= stop : liq <= stop, maxLev = Math.ceil(1 / (stopPct / 100 + mmr)) - 1;
     out.innerHTML = `<div class="calcsum">📌 <b>${fmtQty(qty)}개</b>(약 ${notional.toFixed(0)} USDT어치)를 ${side === 'long' ? '사면' : '팔면'}, ${fmt(stop)}에서 손절해도 <b>${riskAmt.toFixed(2)} USDT</b>(계좌의 ${risk}%)만 잃고, ${fmt(target)}까지 가면 <b class="up">+${(riskAmt * rr).toFixed(2)} USDT</b>를 법니다.</div>
       <table class="calctbl"><tbody>
         <tr><th>잃는 돈 (손절가에 닿으면)</th><td><b>${riskAmt.toFixed(2)} USDT</b></td></tr>
