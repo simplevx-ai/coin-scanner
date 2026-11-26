@@ -1,0 +1,17 @@
+{
+  "id": "./?app=coin-scanner",
+  "name": "코인 스캐너",
+  "short_name": "코인 스캐너",
+  "description": "바이낸스·바이비트·OKX·게이트 코인 무기한 선물 스캐너·매물대 차트·선물 지표·시장 분위기·청산가 계산기 (공부용, 자동 주문 없음)",
+  "lang": "ko",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#0B1F4B",
+  "theme_color": "#0B1F4B",
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
