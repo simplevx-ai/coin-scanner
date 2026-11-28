@@ -5,7 +5,7 @@
  */
 'use strict';
 
-const APP_VERSION = '1.6.1';
+const APP_VERSION = '1.6.2';
 
 /* ───────── 저장(IndexedDB 키-값) ───────── */
 const KV = (() => {
@@ -709,7 +709,7 @@ async function viewCalc() {
     <div class="card"><h2>🦎 CoinGecko Demo 키 <span class="muted">(선택)</span></h2>
       <div class="muted" style="font-size:13px">키 없이도 됩니다. 자주 쓰다 '요청 제한'이 뜨면 coingecko.com에서 무료 Demo 키를 받아 넣으세요(이 폰에만 저장, 지우면 키 없이).</div>
       <input id="cg_key" type="password" autocomplete="off" placeholder="CG-…"><button class="btn block" id="cg_save" type="button" style="margin-top:8px">저장</button><div id="cg_res" class="muted" style="font-size:12px;margin-top:4px"></div></div>
-    <div class="card"><h2>앱 정보</h2><div class="muted" style="font-size:13px">코인 스캐너 v${APP_VERSION} · 바이낸스·바이비트·OKX·게이트 공개 시세(키·주문 없음) · 홈 화면에 추가: 크롬 ⋮ → '홈 화면에 추가'<br>계산: 스캐너 점수는 '선물 스캐너' 앱과 같은 식, 매물대는 최근 200봉 거래량 분포, 장세는 일봉 5가지 확인.</div></div>
+    <div class="card"><h2>앱 정보</h2><div class="muted" style="font-size:13px">코인 스캐너 v${APP_VERSION} · 바이낸스·바이비트·OKX·게이트 공개 시세(키·주문 없음) · 홈 화면에 추가: 크롬 ⋮ → '홈 화면에 추가'<br>계산: 스캐너 점수는 '선물 스캐너' 앱과 같은 식, 매물대는 최근 200봉 거래량 분포, 장세는 일봉 5가지 확인.</div>${updButton(APP_VERSION)}</div>
     <div class="disc">${DISC}</div>`;
   const calc = async () => {
     const v = (id) => parseFloat($('#' + id).value), sideEl = $('[name=side]:checked'), out = $('#calcOut');
