@@ -5,7 +5,7 @@
  */
 'use strict';
 
-const APP_VERSION = '1.7.0';
+const APP_VERSION = '1.8.0';
 
 /* ───────── 저장(IndexedDB 키-값) ───────── */
 const KV = (() => {
@@ -608,7 +608,7 @@ async function viewMarket() {
   const live = takeView();
   setTitle('🌡️ 시장 분위기');
   const ses = usSession();
-  view().innerHTML = `<div id="xbnq"></div><div id="msum"></div><div id="xetf"></div><div id="xecon"></div><div id="xliqA"></div><div id="fng" class="card"><div class="muted">공포·탐욕 지수 받는 중…</div></div>
+  view().innerHTML = `<div id="xbnq"></div><div id="msum"></div><div id="xnews"></div><div id="xetf"></div><div id="xecon"></div><div id="xliqA"></div><div id="fng" class="card"><div class="muted">공포·탐욕 지수 받는 중…</div></div>
     <div id="cap" class="card"><div class="muted">전체 시가총액·도미넌스 받는 중…</div></div>
     <div id="reg"><div class="card"><div class="muted">비트코인·이더리움 장세 계산 중…</div></div></div>
     <div id="alt" class="card"><div class="muted">알트코인 흐름 계산 중…</div></div>
@@ -623,7 +623,7 @@ async function viewMarket() {
   // 카드마다 따로(하나가 실패해도 나머지는 보임)
   BNQ.card($('#xbnq')).catch(() => {}); // 🧠 비트코인·나스닥 분석(평일 18시 갱신)
   coinSummary($('#msum'), live);
-  etfCard($('#xetf')).catch(() => {}); econCard($('#xecon')).catch(() => {}); liqAlertCard($('#xliqA')).catch(() => {});
+  newsCard($('#xnews')).catch(() => {}); etfCard($('#xetf')).catch(() => {}); econCard($('#xecon')).catch(() => {}); liqAlertCard($('#xliqA')).catch(() => {});
   cgMarketCards($('#cgTr'), $('#cgCat'), live);
   cached('fng', 30 * 60e3, async () => { const j = await getJ('https://api.alternative.me/fng/?limit=31', '공포·탐욕 지수'); return (j.data || []).map((d) => ({ v: +d.value, c: d.value_classification, t: +d.timestamp * 1000 })); })
     .then((L) => { if (live()) $('#fng').innerHTML = fngCard(L); }).catch((e) => { if (live()) $('#fng').innerHTML = `<div class="errbox" style="margin-top:0">${esc(e.message)}</div>`; });
@@ -788,3 +788,6 @@ const setChartTab = async () => { const last = await KV.get('lastChart', 'BTC');
 setChartTab().catch(() => {});
 setTimeout(() => { KV.prune('c:', 2 * 86400e3).catch(() => {}); KV.prune('f:', 86400e3).catch(() => {}); }, 8000);
 render();
+
+// 🔊 가격 도달 소리 알림: 켜 둔 경우 앱을 열면 바로 감시 시작
+try { paSoundStart('cs'); } catch { /* 없음 */ }
