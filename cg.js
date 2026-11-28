@@ -44,3 +44,35 @@ async function cgMarketCards(hostT, hostC, live) {
     .then((L) => { if (!live() || !hostC) return; const S = L.slice().sort((a, b) => (b.chg || 0) - (a.chg || 0)); hostC.innerHTML = `<h2>🗂️ 카테고리 흐름 <span class="muted">(시가총액 상위 15개 분야, 24시간)</span></h2>${S.map((x) => `<div class="row spread" style="font-size:13px;padding:3px 0;border-bottom:1px solid var(--line)"><span>${esc(x.name)} <span class="muted">${money(x.cap)}</span></span><b class="${x.chg > 0 ? 'up' : 'down'}">${pct(x.chg, 1)}</b></div>`).join('')}<div class="muted" style="font-size:11px;margin-top:4px">위쪽 분야로 돈이 몰리는 중, 아래쪽은 빠지는 중(시가총액 24시간 변화). 출처 CoinGecko</div>`; })
     .catch((e) => { if (live() && hostC) hostC.innerHTML = `<div class="muted" style="font-size:12px">🗂️ CoinGecko: ${esc(e.message)}</div>`; });
 }
+
+// 📋 코인 시장 한눈에: 전체 시가총액·점유율·거래대금(CoinGecko) + 공포·탐욕 + 비트코인 펀딩비·미결제약정(OKX)
+async function coinSummary(host, live) {
+  if (!host) return;
+  const g = cached('cgG', 10 * 60e3, async () => { const d = (await cgGet('/global')).data; return { cap: d.total_market_cap.usd, chg: d.market_cap_change_percentage_24h_usd, vol: d.total_volume.usd, btc: d.market_cap_percentage.btc, eth: d.market_cap_percentage.eth }; }).catch(() => null);
+  const f = cached('fngS', 30 * 60e3, async () => { const j = await getJ('https://api.alternative.me/fng/?limit=2', '공포·탐욕'); return (j.data || []).map((x) => +x.value); }).catch(() => null);
+  const o = cached('okxBtc', 5 * 60e3, async () => {
+    const [fr, oi] = await Promise.all([getJ('https://www.okx.com/api/v5/public/funding-rate?instId=BTC-USDT-SWAP', 'OKX'), getJ('https://fapi.binance.com/futures/data/openInterestHist?symbol=BTCUSDT&period=1d&limit=2', '바이낸스').catch(() => null)]); // OKX rubik은 브라우저에서 막혀 바이낸스로
+    const rate = fr.data && fr.data[0] ? +fr.data[0].fundingRate * 100 : null;
+    const L = Array.isArray(oi) ? oi.map((x) => +x.sumOpenInterest) : []; // 오래된 것부터
+    return { rate, oi: L[L.length - 1] || null, oiChg: L.length >= 2 ? (L[L.length - 1] / L[L.length - 2] - 1) * 100 : null };
+  }).catch(() => null);
+  const [G, F, O] = await Promise.all([g, f, o]);
+  if (!live() || !host.isConnected) return;
+  const row = (ic, name, val, why) => `<div style="padding:4px 0;border-bottom:1px solid var(--line)"><div class="row spread" style="font-size:14px"><span>${ic} ${name}</span><b>${val}</b></div><div class="muted" style="font-size:11px">${why}</div></div>`;
+  const R = [];
+  let score = 0;
+  if (G) {
+    const lv = G.chg >= 2 ? '🟢' : G.chg <= -3 ? '🔴' : G.chg <= -1 ? '🟠' : '🟡'; score += G.chg >= 2 ? 1 : G.chg <= -3 ? -2 : G.chg <= -1 ? -1 : 0;
+    R.push(row(lv, '전체 시가총액(24시간)', `${money(G.cap)} <span class="${G.chg > 0 ? 'up' : 'down'}">${pct(G.chg, 1)}</span>`, G.chg >= 0 ? '시장 전체로 돈이 들어오는 중' : '시장 전체에서 돈이 빠지는 중'));
+    R.push(row('🟡', '비트코인 · 이더리움 점유율', `${G.btc.toFixed(1)}% · ${G.eth.toFixed(1)}%`, G.btc >= 58 ? '비트코인 쏠림 — 알트코인은 약한 편' : G.btc <= 50 ? '알트코인으로 돈이 퍼진 편' : '보통'));
+    R.push(row('🟡', '24시간 거래대금', money(G.vol), `시가총액의 ${((G.vol / G.cap) * 100).toFixed(1)}% — 거래가 ${G.vol / G.cap >= 0.06 ? '활발' : '평소 수준'}`));
+  }
+  if (F && F.length) { const v = F[0], d = F[1] != null ? v - F[1] : null; const lv = v <= 25 ? '🟠' : v >= 75 ? '🟠' : v >= 55 ? '🟢' : '🟡'; score += v >= 75 ? -1 : v <= 25 ? -1 : 0;
+    R.push(row(lv, '공포·탐욕 지수', `${v}${d != null ? ` <span class="muted">(어제보다 ${d >= 0 ? '+' : ''}${d})</span>` : ''}`, v <= 25 ? '극단적 공포 — 투매 구간(반대로 저점 근처일 때도 많음)' : v >= 75 ? '극단적 탐욕 — 과열, 급락 조심' : v >= 55 ? '탐욕 쪽 — 분위기 좋음' : '공포 쪽 — 조심스러운 분위기')); }
+  if (O && O.rate != null) { const r = O.rate, lv = r >= 0.03 ? '🟠' : r < 0 ? '🟡' : '🟢'; score += r >= 0.03 ? -1 : 0;
+    R.push(row(lv, '비트코인 펀딩비(OKX, 8시간)', `${r >= 0 ? '+' : ''}${r.toFixed(4)}%`, r >= 0.03 ? '롱이 많이 몰림 — 과열, 롱 청산 급락 조심' : r < 0 ? '숏이 우세 — 숏 커버링 반등이 나올 수 있음' : '보통(롱이 조금 더 많음)')); }
+  if (O && O.oiChg != null) { const c = O.oiChg; R.push(row(Math.abs(c) >= 5 ? '🟠' : '🟡', '비트코인 미결제약정(바이낸스, 하루 변화)', `${c >= 0 ? '+' : ''}${c.toFixed(1)}%`, c >= 5 ? '새 포지션이 크게 늘어남 — 큰 움직임 준비' : c <= -5 ? '포지션이 크게 정리됨 — 청산·커버링 뒤' : '큰 변화 없음')); }
+  const mood = score >= 1 ? '🟢 우호적인 편' : score <= -2 ? '🔴 조심할 신호가 많음' : score <= -1 ? '🟠 주의 신호가 좀 있음' : '🟡 뚜렷한 방향 없음';
+  host.innerHTML = `<div class="card" style="margin-top:0"><div class="row spread"><h2 style="margin:0">📋 코인 시장 한눈에</h2><b>${R.length ? mood : ''}</b></div>${R.join('') || '<div class="muted">받지 못했습니다(잠시 뒤 다시)</div>'}
+    <div class="muted" style="font-size:11px;margin-top:6px">🟢좋음 🟡보통 🟠주의 🔴위험 — 정해진 기준으로 붙인 공부용 참고(예측 아님) · CoinGecko·alternative.me·OKX·바이낸스</div></div>`;
+}
