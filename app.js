@@ -5,7 +5,7 @@
  */
 'use strict';
 
-const APP_VERSION = '1.3.1';
+const APP_VERSION = '1.4.0';
 
 /* ───────── 저장(IndexedDB 키-값) ───────── */
 const KV = (() => {
@@ -374,7 +374,8 @@ async function viewChart(sym) {
     ${tfSeg(prefs.tf)}
     <div class="card" style="margin-top:10px;padding:8px"><canvas id="cv" class="chart" style="height:340px" aria-label="캔들 차트와 매물대"></canvas>
       <div class="muted" style="font-size:11px;margin-top:4px">빨강 상승·파랑 하락 봉 · <span style="color:#E8A317">EMA20</span> · <span style="color:#8E5CF0">EMA50</span> · <span style="color:#1F9D63">VWAP(그날, UTC 0시부터)</span> · 오른쪽 막대: 매물대(최근 200봉) · <span style="color:#E8A317">━ POC</span> · ┅ 가치영역(VAH·VAL)</div></div>
-    <div id="sum"><div class="card"><div class="muted">계산 중…</div></div></div>`;
+    <div id="sum"><div class="card"><div class="muted">계산 중…</div></div></div><div id="cgc"></div>`;
+  cgCoinCard($('#cgc'), sym);
   bindSearch('csearch', T, (c) => { location.hash = '#/c/' + c; });
   // 분류를 누르면 그 분류의 첫 코인 차트로(지금 코인이 그 분류에 있으면 그대로)
   view().querySelectorAll('[data-ccat]').forEach((b) => { b.onclick = async () => { const c = b.dataset.ccat; await KV.set('chartCat', c); if (CL[c].includes(sym)) viewChart(sym); else if (CL[c].length) location.hash = '#/c/' + CL[c][0]; else { view().querySelectorAll('[data-ccat]').forEach((x) => x.classList.toggle('on', x === b)); $('#csyms').innerHTML = '<span class="muted" style="font-size:13px">아직 본 코인이 없습니다. 차트를 열어 보면 여기 모입니다.</span>'; } }; });
@@ -608,6 +609,8 @@ async function viewMarket() {
     <div id="cap" class="card"><div class="muted">전체 시가총액·도미넌스 받는 중…</div></div>
     <div id="reg"><div class="card"><div class="muted">비트코인·이더리움 장세 계산 중…</div></div></div>
     <div id="alt" class="card"><div class="muted">알트코인 흐름 계산 중…</div></div>
+    <div id="cgTr" class="card"><div class="muted">🔥 지금 뜨는 코인 받는 중…</div></div>
+    <div id="cgCat" class="card"><div class="muted">🗂️ 카테고리 흐름 받는 중…</div></div>
     <div class="card"><div class="row spread"><b>미국 증시</b><b style="color:${ses.c}">${ses.t}</b></div><div class="muted" style="font-size:12px;margin-top:4px">뉴욕 ${ses.ny} · 정규장 한국 23:30~06:00(서머타임엔 22:30~05:00). 코인은 24시간 거래되지만 미국 증시가 열리는 시간과 미국 경제 지표 발표 때 크게 움직이는 일이 많습니다.</div></div>
     <div class="card"><details><summary><b>읽는 법</b></summary><ul class="steps" style="font-size:13px;margin-top:6px">
       <li><b>공포·탐욕 지수</b>(0~100): 변동성·거래량·SNS·비트코인 비중 등을 합친 시장 심리. 25 이하 극단적 공포, 75 이상 극단적 탐욕. 극단 구간은 반대 방향으로 돌아서는 자리가 되기도 하지만, 그것만으로 사고팔 근거는 아닙니다.</li>
@@ -615,6 +618,7 @@ async function viewMarket() {
       <li><b>장세</b>: 일봉 5가지 확인(50일 평균 위, 20일>50일 평균, 50일 평균 오름, MACD>시그널, RSI 50 이상)을 +1/−1로 더해 +3 이상 상승장, −3 이하 하락장.</li></ul></details></div>
     <div class="disc">${DISC}<br>공포·탐욕 지수: alternative.me · 시가총액: CoinGecko</div>`;
   // 카드마다 따로(하나가 실패해도 나머지는 보임)
+  cgMarketCards($('#cgTr'), $('#cgCat'), live);
   cached('fng', 30 * 60e3, async () => { const j = await getJ('https://api.alternative.me/fng/?limit=31', '공포·탐욕 지수'); return (j.data || []).map((d) => ({ v: +d.value, c: d.value_classification, t: +d.timestamp * 1000 })); })
     .then((L) => { if (live()) $('#fng').innerHTML = fngCard(L); }).catch((e) => { if (live()) $('#fng').innerHTML = `<div class="errbox" style="margin-top:0">${esc(e.message)}</div>`; });
   cached('cg', 10 * 60e3, async () => { const j = await getJ('https://api.coingecko.com/api/v3/global', 'CoinGecko'); const d = j.data; if (!d) throw new Error('CoinGecko: 잠시 뒤 다시(요청 제한)'); return { cap: d.total_market_cap.usd, vol: d.total_volume.usd, chg: d.market_cap_change_percentage_24h_usd, btc: d.market_cap_percentage.btc, eth: d.market_cap_percentage.eth }; })
@@ -697,6 +701,9 @@ async function viewCalc() {
       <label for="r_url">스크립트 웹 앱 주소</label><input id="r_url" placeholder="https://script.google.com/macros/s/…/exec" autocomplete="off">
       <label for="r_key">앱 키 (APP_KEY)</label><input id="r_key" type="password" autocomplete="off">
       <button class="btn primary block" id="r_save" type="button" style="margin-top:10px">저장하고 연결 확인</button><div id="r_res" style="margin-top:8px"></div></div>
+    <div class="card"><h2>🦎 CoinGecko Demo 키 <span class="muted">(선택)</span></h2>
+      <div class="muted" style="font-size:13px">키 없이도 됩니다. 자주 쓰다 '요청 제한'이 뜨면 coingecko.com에서 무료 Demo 키를 받아 넣으세요(이 폰에만 저장, 지우면 키 없이).</div>
+      <input id="cg_key" type="password" autocomplete="off" placeholder="CG-…"><button class="btn block" id="cg_save" type="button" style="margin-top:8px">저장</button><div id="cg_res" class="muted" style="font-size:12px;margin-top:4px"></div></div>
     <div class="card"><h2>앱 정보</h2><div class="muted" style="font-size:13px">코인 스캐너 v${APP_VERSION} · 바이낸스·바이비트·OKX·게이트 공개 시세(키·주문 없음) · 홈 화면에 추가: 크롬 ⋮ → '홈 화면에 추가'<br>계산: 스캐너 점수는 '선물 스캐너' 앱과 같은 식, 매물대는 최근 200봉 거래량 분포, 장세는 일봉 5가지 확인.</div></div>
     <div class="disc">${DISC}</div>`;
   const calc = async () => {
@@ -746,6 +753,8 @@ async function viewCalc() {
     try { const d = await relay('saveCoinStrong', { enabled: e.target.checked }); if (d.enabled === undefined) throw new Error('스크립트를 v11 이상으로 바꿔야 합니다'); await KV.set('coinAlert', { enabled: e.target.checked }); toast(e.target.checked ? '코인 강한 신호 알림을 켰습니다' : '코인 강한 신호 알림을 껐습니다'); relay('ping').then(showStrong).catch(() => {}); }
     catch (err) { e.target.checked = !e.target.checked; alert('저장 실패: ' + err.message); }
   };
+  $('#cg_key').value = CG_KEY;
+  $('#cg_save').onclick = async () => { const k = $('#cg_key').value.trim(); if (k && !/^CG-[w-]{10,60}$/.test(k)) { $('#cg_res').textContent = '키는 CG-로 시작합니다'; return; } CG_KEY = k; await KV.set('cgKey', k); await KV.set('cgTop', null); $('#cg_res').textContent = '확인 중…'; try { await cgGet('/ping'); $('#cg_res').textContent = k ? '✅ 키 저장·연결 확인' : '✅ 키 없이 사용'; } catch (e) { $('#cg_res').textContent = '연결 실패: ' + e.message; } };
   $('#r_save').onclick = async () => {
     const url = $('#r_url').value.trim(), key = $('#r_key').value.trim(), res = (h) => { $('#r_res').innerHTML = h; };
     if (!/^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(url)) { alert('주소는 https://script.google.com/macros/s/…/exec 모양이어야 합니다'); return; }
