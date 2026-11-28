@@ -5,7 +5,7 @@
  */
 'use strict';
 
-const APP_VERSION = '1.2.0';
+const APP_VERSION = '1.3.0';
 
 /* ───────── 저장(IndexedDB 키-값) ───────── */
 const KV = (() => {
@@ -323,7 +323,7 @@ async function viewScan() {
 function zoneBox(z, kind) {
   if (!z) return '';
   const buy = kind === 'buy';
-  return `<div class="zonebox ${buy ? 'zb' : 'zs'}"><b>📍 ${buy ? '매수(롱)' : '매도(숏)'} 검토 가격대 ${fmt(z.low)} ~ ${fmt(z.high)}</b> <span class="muted">(${z.inZone ? '지금 가격대 안' : '현재가 대비 ' + pct(z.dist)})</span>${z.star ? ' ★' : ''}<br><span style="font-size:12px">무효(손절) <b>${fmt(z.stop)}</b> · 1차 목표 <b>${fmt(z.target)}</b> · 손익비 1:${z.rr > 0 ? z.rr.toFixed(1) : '-'} · 근거: ${z.basis.map(esc).join('·')}${z.rr < 1 ? '<br><span style="color:#B26B00">⚠️ 손익비 1 미만 — 목표가가 가까워 들어갈 만한 자리가 아닐 수 있음</span>' : ''}</span></div>`;
+  return `<div class="zonebox ${buy ? 'zb' : 'zs'}"><b>📍 ${buy ? '매수(롱)' : '매도(숏)'} 검토 가격대 ${fmt(z.low)} ~ ${fmt(z.high)}</b> <span class="muted">(${z.inZone ? '지금 가격대 안' : '현재가 대비 ' + pct(z.dist)})</span>${z.star ? ' ★' : ''}<br><span style="font-size:12px">무효(손절) <b>${fmt(z.stop)}</b> · 목표 ${(z.targets || [z.target]).map((p, k) => `${k + 1}차 <b>${fmt(p)}</b>`).join(' · ')} · 1차 손익비 1:${z.rr > 0 ? z.rr.toFixed(1) : '-'} · 근거: ${z.basis.map(esc).join('·')}${z.rr < 1 ? '<br><span style="color:#B26B00">⚠️ 손익비 1 미만 — 목표가가 가까워 들어갈 만한 자리가 아닐 수 있음</span>' : ''}</span></div>`;
 }
 function scanRow(x, i, sort, T) {
   const a = x.a, d = x.d, tk = x.tk, px = tk.px, st = x.st, fd = fundOf(tk);
@@ -663,12 +663,13 @@ function altCard(T) {
 /* ═════════ 🧮 청산가 계산기 ═════════ */
 async function viewCalc() {
   const live = takeView();
-  setTitle('🧮 청산가 계산기');
+  setTitle('🧮 모의 수익·청산가 계산기');
   const pre = await KV.get('calcPrefill', null), cp = await KV.get('calc', { acct: 1000, risk: 1, lev: 5, side: 'long', rr: 2, mmr: 0.5 });
   if (!live()) return;
+  const simPre = pre && pre.entry ? { entry: +fmt(pre.entry), stop: pre.stop ? +fmt(pre.stop) : null, target: pre.stop ? +fmt(pre.entry + (pre.entry - pre.stop) * (pre.rr || 2)) : null } : null;
   if (pre) { cp.entry = +fmt(pre.entry); cp.stop = +fmt(pre.stop); cp.sym = pre.sym; cp.side = 'long'; if (pre.rr) cp.rr = pre.rr; await KV.set('calcPrefill', null); }
   if (!live()) return;
-  view().innerHTML = `<div class="card" style="margin-top:0"><h2>🧮 청산가 계산기 <span class="muted">${cp.sym ? '(' + esc(cp.sym) + ' 차트에서 가져옴)' : ''}</span></h2>
+  view().innerHTML = `${simCard(cp.sym)}<div class="card"><h2>🧮 수량·청산가 계산기 <span class="muted">${cp.sym ? '(' + esc(cp.sym) + ' 차트에서 가져옴)' : ''}</span></h2>
       <div class="calcintro">💡 <b>이렇게 씁니다</b>: "이번 거래가 틀리면 <b>최대 얼마까지 잃어도 되는지</b>"를 먼저 정하면, 손절가까지 거리를 보고 <b>코인을 몇 개 사야 하는지</b> 거꾸로 계산해 줍니다. 손절가에 닿아도 정한 금액만 잃도록 수량을 맞추는 방법입니다. 그리고 <b>강제 청산 가격이 손절가보다 먼저 오지 않는지</b> 확인해 줍니다.</div>
       <div class="seg" style="margin-top:8px"><label><input type="radio" name="side" value="long"${cp.side !== 'short' ? ' checked' : ''}><span>📈 롱 (오르면 이익)</span></label><label><input type="radio" name="side" value="short"${cp.side === 'short' ? ' checked' : ''}><span>📉 숏 (내리면 이익)</span></label></div>
       <div class="calcgrid">
@@ -729,6 +730,7 @@ async function viewCalc() {
   $('#acct').addEventListener('input', riskHint); $('#risk').addEventListener('input', riskHint); riskHint();
   view().querySelectorAll('[name=side]').forEach((el) => { el.onchange = calc; });
   calc();
+  simBind(simPre);
   // 알림 스크립트 연결·강한 신호 스위치
   const cfg = await KV.get('relay', {}); if (!live()) return;
   $('#r_url').value = cfg.url || ''; $('#r_key').value = cfg.key || '';
