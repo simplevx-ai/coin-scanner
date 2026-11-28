@@ -5,7 +5,7 @@
  */
 'use strict';
 
-const APP_VERSION = '1.5.0';
+const APP_VERSION = '1.6.0';
 
 /* ───────── 저장(IndexedDB 키-값) ───────── */
 const KV = (() => {
@@ -374,7 +374,7 @@ async function viewChart(sym) {
     ${tfSeg(prefs.tf)}
     <div class="card" style="margin-top:10px;padding:8px"><canvas id="cv" class="chart" style="height:340px" aria-label="캔들 차트와 매물대"></canvas>
       <div class="muted" style="font-size:11px;margin-top:4px">빨강 상승·파랑 하락 봉 · <span style="color:#E8A317">EMA20</span> · <span style="color:#8E5CF0">EMA50</span> · <span style="color:#1F9D63">VWAP(그날, UTC 0시부터)</span> · 오른쪽 막대: 매물대(최근 200봉) · <span style="color:#E8A317">━ POC</span> · ┅ 가치영역(VAH·VAL)</div></div>
-    <div id="sum"><div class="card"><div class="muted">계산 중…</div></div></div><div id="cgc"></div>`;
+    <div id="sum"><div class="card"><div class="muted">계산 중…</div></div></div><div id="cgc"></div><div id="xpa"></div><div id="xmtf"></div><div id="xliq"></div><div id="xwh"></div>`;
   cgCoinCard($('#cgc'), sym);
   bindSearch('csearch', T, (c) => { location.hash = '#/c/' + c; });
   // 분류를 누르면 그 분류의 첫 코인 차트로(지금 코인이 그 분류에 있으면 그대로)
@@ -388,6 +388,9 @@ async function viewChart(sym) {
   drawChart($('#cv'), cs, L.vp, a);
   const lvRow = (x, kind) => `<li><b class="${kind === 'res' ? 'up' : 'down'}">${fmt(x.p)}</b> <span class="muted">(${pct(x.dist)})</span> ${x.labels.map(esc).join(' · ')}${x.n >= 2 ? ' <b>★</b>' : ''}</li>`;
   const vp = L.vp, d = a, tk = T.t[sym], px = tk.px, fd = fundOf(tk);
+  paCard($('#xpa'), { app: 'cs', kind: 'okx', sym, name: sym, last: px.last }).catch(() => {});
+  mtfCard($('#xmtf'), [['15m', '15분'], ['1H', '1시간'], ['4H', '4시간'], ['1D', '일봉']], async (k) => (await candles(sym, k, T)).cs).catch(() => {});
+  liqMapCard($('#xliq'), sym).catch(() => {}); whaleCard($('#xwh'), sym).catch(() => {});
   $('#sum').innerHTML = `<div class="card"><div class="row spread"><b style="font-size:18px">${sym} ${fmt(px.last)}</b><span class="${px.chg > 0 ? 'up' : 'down'}">${pct(px.chg)} (24시간)</span></div>
       <div class="row wrap" style="gap:4px;margin-top:6px">${scChip('🔼반등', a.upScore)}${scChip('🔽하락전환', a.dnScore)}<span class="scchip">RSI ${a.rsi.toFixed(1)}</span><span class="scchip">ATR ${a.atrPct.toFixed(2)}%</span><span class="scchip">거래량 ${a.volRatio ? a.volRatio.toFixed(1) : '-'}배</span>${fd != null ? `<span class="scchip">펀딩(8시간) ${fr(fd)}</span>` : ''}</div>
       ${calmWhy(tk) ? `<div class="warnlist" style="font-size:12px">⚠️ 안정 기준 밖 코인: ${esc(calmWhy(tk))}. 갑자기 크게 움직이거나 원하는 가격에 사고팔기 어려울 수 있습니다.</div>` : ""}<div class="muted" style="font-size:12px;margin-top:6px">${coinName(sym, T) ? esc(coinName(sym, T)) + ' · ' : ''}봉 ${EX[A.src]} ${TF[prefs.tf].label} ${cs.length}개 · 거래소 ${tk.ex.map((e) => EX[e]).join('·')}</div></div>
@@ -605,7 +608,7 @@ async function viewMarket() {
   const live = takeView();
   setTitle('🌡️ 시장 분위기');
   const ses = usSession();
-  view().innerHTML = `<div id="msum"></div><div id="fng" class="card"><div class="muted">공포·탐욕 지수 받는 중…</div></div>
+  view().innerHTML = `<div id="msum"></div><div id="xetf"></div><div id="xecon"></div><div id="xliqA"></div><div id="fng" class="card"><div class="muted">공포·탐욕 지수 받는 중…</div></div>
     <div id="cap" class="card"><div class="muted">전체 시가총액·도미넌스 받는 중…</div></div>
     <div id="reg"><div class="card"><div class="muted">비트코인·이더리움 장세 계산 중…</div></div></div>
     <div id="alt" class="card"><div class="muted">알트코인 흐름 계산 중…</div></div>
@@ -619,6 +622,7 @@ async function viewMarket() {
     <div class="disc">${DISC}<br>공포·탐욕 지수: alternative.me · 시가총액: CoinGecko</div>`;
   // 카드마다 따로(하나가 실패해도 나머지는 보임)
   coinSummary($('#msum'), live);
+  etfCard($('#xetf')).catch(() => {}); econCard($('#xecon')).catch(() => {}); liqAlertCard($('#xliqA')).catch(() => {});
   cgMarketCards($('#cgTr'), $('#cgCat'), live);
   cached('fng', 30 * 60e3, async () => { const j = await getJ('https://api.alternative.me/fng/?limit=31', '공포·탐욕 지수'); return (j.data || []).map((d) => ({ v: +d.value, c: d.value_classification, t: +d.timestamp * 1000 })); })
     .then((L) => { if (live()) $('#fng').innerHTML = fngCard(L); }).catch((e) => { if (live()) $('#fng').innerHTML = `<div class="errbox" style="margin-top:0">${esc(e.message)}</div>`; });
