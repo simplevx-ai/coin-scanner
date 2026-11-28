@@ -5,7 +5,7 @@
  */
 'use strict';
 
-const APP_VERSION = '1.6.2';
+const APP_VERSION = '1.7.0';
 
 /* ───────── 저장(IndexedDB 키-값) ───────── */
 const KV = (() => {
@@ -608,7 +608,7 @@ async function viewMarket() {
   const live = takeView();
   setTitle('🌡️ 시장 분위기');
   const ses = usSession();
-  view().innerHTML = `<div id="msum"></div><div id="xetf"></div><div id="xecon"></div><div id="xliqA"></div><div id="fng" class="card"><div class="muted">공포·탐욕 지수 받는 중…</div></div>
+  view().innerHTML = `<div id="xbnq"></div><div id="msum"></div><div id="xetf"></div><div id="xecon"></div><div id="xliqA"></div><div id="fng" class="card"><div class="muted">공포·탐욕 지수 받는 중…</div></div>
     <div id="cap" class="card"><div class="muted">전체 시가총액·도미넌스 받는 중…</div></div>
     <div id="reg"><div class="card"><div class="muted">비트코인·이더리움 장세 계산 중…</div></div></div>
     <div id="alt" class="card"><div class="muted">알트코인 흐름 계산 중…</div></div>
@@ -621,6 +621,7 @@ async function viewMarket() {
       <li><b>장세</b>: 일봉 5가지 확인(50일 평균 위, 20일>50일 평균, 50일 평균 오름, MACD>시그널, RSI 50 이상)을 +1/−1로 더해 +3 이상 상승장, −3 이하 하락장.</li></ul></details></div>
     <div class="disc">${DISC}<br>공포·탐욕 지수: alternative.me · 시가총액: CoinGecko</div>`;
   // 카드마다 따로(하나가 실패해도 나머지는 보임)
+  BNQ.card($('#xbnq')).catch(() => {}); // 🧠 비트코인·나스닥 분석(평일 18시 갱신)
   coinSummary($('#msum'), live);
   etfCard($('#xetf')).catch(() => {}); econCard($('#xecon')).catch(() => {}); liqAlertCard($('#xliqA')).catch(() => {});
   cgMarketCards($('#cgTr'), $('#cgCat'), live);
