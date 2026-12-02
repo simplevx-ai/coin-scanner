@@ -48,9 +48,10 @@ async function cgMarketCards(hostT, hostC, live) {
 // 📋 코인 시장 한눈에: 전체 시가총액·점유율·거래대금(CoinGecko) + 공포·탐욕 + 비트코인 펀딩비·미결제약정(OKX)
 async function coinSummary(host, live) {
   if (!host) return;
-  const g = cached('cgG', 10 * 60e3, async () => { const d = (await cgGet('/global')).data; return { cap: d.total_market_cap.usd, chg: d.market_cap_change_percentage_24h_usd, vol: d.total_volume.usd, btc: d.market_cap_percentage.btc, eth: d.market_cap_percentage.eth }; }).catch(() => null);
+  if (!host._t) host._t = setInterval(() => { if (!host.isConnected) return clearInterval(host._t); if (document.visibilityState === 'visible') coinSummary(host, live).catch(() => {}); }, 60e3); // 실시간: 1분마다 다시
+  const g = cached('cgG', 2 * 60e3, async () => { const d = (await cgGet('/global')).data; return { cap: d.total_market_cap.usd, chg: d.market_cap_change_percentage_24h_usd, vol: d.total_volume.usd, btc: d.market_cap_percentage.btc, eth: d.market_cap_percentage.eth }; }).catch(() => null);
   const f = cached('fngS', 30 * 60e3, async () => { const j = await getJ('https://api.alternative.me/fng/?limit=2', '공포·탐욕'); return (j.data || []).map((x) => +x.value); }).catch(() => null);
-  const o = cached('okxBtc', 5 * 60e3, async () => {
+  const o = cached('okxBtc', 60e3, async () => {
     const [fr, oi] = await Promise.all([getJ('https://www.okx.com/api/v5/public/funding-rate?instId=BTC-USDT-SWAP', 'OKX'), getJ('https://fapi.binance.com/futures/data/openInterestHist?symbol=BTCUSDT&period=1d&limit=2', '바이낸스').catch(() => null)]); // OKX rubik은 브라우저에서 막혀 바이낸스로
     const rate = fr.data && fr.data[0] ? +fr.data[0].fundingRate * 100 : null;
     const L = Array.isArray(oi) ? oi.map((x) => +x.sumOpenInterest) : []; // 오래된 것부터

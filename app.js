@@ -5,7 +5,7 @@
  */
 'use strict';
 
-const APP_VERSION = '1.8.1';
+const APP_VERSION = '1.8.2';
 
 /* ───────── 저장(IndexedDB 키-값) ───────── */
 const KV = (() => {
@@ -231,6 +231,21 @@ async function render() {
   location.hash = '#/';
 }
 window.addEventListener('hashchange', () => { render(); window.scrollTo(0, 0); });
+// 실시간: 화면에 보이는 가격 칸(data-lp)만 15초마다 바이낸스(안 되면 OKX) 한 번 요청으로 새로 바꿈
+setInterval(async () => {
+  const els = [...document.querySelectorAll('[data-lp]')];
+  if (!els.length || document.visibilityState !== 'visible') return;
+  const U = await universe().catch(() => null); if (!U) return;
+  const P = {};
+  try { const m = {}; (await bnGet('/fapi/v1/ticker/24hr')).forEach((z) => { m[z.symbol] = z; }); for (const [c, u] of Object.entries(U)) { const z = u.bn && m[u.bn]; if (z && +z.lastPrice) P[c] = [+z.lastPrice / u.bnK, +z.priceChangePercent]; } }
+  catch { try { const m = {}; (await okxGet('/market/tickers?instType=SWAP')).forEach((x) => { m[x.instId] = x; }); for (const [c, u] of Object.entries(U)) { const x = u.okx && m[u.okx]; if (x && +x.last) P[c] = [+x.last / u.okxK, +x.open24h ? (+x.last / +x.open24h - 1) * 100 : 0]; } } catch { return; } }
+  els.forEach((el) => {
+    const v = P[el.dataset.lp]; if (!v) return;
+    const [last, chg] = v, k = el.dataset.k;
+    if (k !== 'p') el.className = chg > 0 ? 'up' : chg < 0 ? 'down' : '';
+    el.textContent = k === 'p' ? fmt(last) : k === 'c' ? pct(chg) + (el.dataset.sfx || '') : `${fmt(last)} ${pct(chg)}`;
+  });
+}, 15e3);
 $('#backBtn').addEventListener('click', () => (history.length > 1 ? history.back() : (location.hash = '#/')));
 const DISC = '📘 정해진 조건으로 계산한 공부용 정보입니다. 매수·매도 추천이 아니며 <b>자동 주문은 하지 않습니다</b>. 코인 선물은 변동이 커서 레버리지를 쓰면 짧은 시간에 강제 청산되거나 손실이 원금보다 커질 수 있습니다.';
 const scChip = (label, s) => `<span class="scchip s${Math.min(s, 4)}">${label} ${s}/5 ${SCAN.strength(s)}</span>`;
@@ -332,7 +347,7 @@ function scanRow(x, i, sort, T) {
   const warn = [d && d.atrJump >= 1.5 ? `⚠️ 변동성 확대(ATR ${d.atrJump.toFixed(1)}배)` : '', a.volRatio >= 2 ? `📢 거래량 ${a.volRatio.toFixed(1)}배(${a.price >= a.open ? '양봉' : '음봉'})` : '', fd != null && Math.abs(fd) >= 0.0005 ? `🔥 펀딩비 ${fr(fd)}(8시간 환산, ${fd > 0 ? '롱' : '숏'} 과열)` : ''].filter(Boolean).join(' · ');
   const ck = (L) => `<ul class="checks">${L.map((c) => `<li>${c.ok ? '✅' : '⬜'} ${esc(c.name)}</li>`).join('')}</ul>`;
   return `<details class="scrow"><summary>
-      <div class="row spread"><span><b>${i + 1}. ${x.s}</b> <span class="muted" style="font-size:12px">${esc(coinName(x.s, T))}</span></span><span class="${px.chg > 0 ? 'up' : px.chg < 0 ? 'down' : ''}" style="font-size:13px">${fmt(px.last)} ${pct(px.chg)}</span></div>
+      <div class="row spread"><span><b>${i + 1}. ${x.s}</b> <span class="muted" style="font-size:12px">${esc(coinName(x.s, T))}</span></span><span data-lp="${x.s}" class="${px.chg > 0 ? 'up' : px.chg < 0 ? 'down' : ''}" style="font-size:13px">${fmt(px.last)} ${pct(px.chg)}</span></div>
       <div class="row wrap" style="gap:4px;margin-top:4px">${scChip('🔼반등', a.upScore)}${scChip('🔽하락전환', a.dnScore)}<span class="scchip">거래량 ${a.volRatio != null ? a.volRatio.toFixed(1) + '배' : '-'}</span><span class="scchip">${SCAN.volClass(d && d.atrPct)} ${d && d.atrPct ? d.atrPct.toFixed(1) + '%' : ''}</span>${d ? `<span class="scchip ${d.trend === 'up' ? 'tup' : d.trend === 'down' ? 'tdn' : ''}">일봉 ${d.trend === 'up' ? '상승' : d.trend === 'down' ? '하락' : '횡보'}</span>` : ''}${fd != null ? `<span class="scchip">펀딩(8시간) ${fr(fd)}</span>` : ''}</div>
       ${warn ? `<div style="font-size:12px;margin-top:3px;color:#B26B00">${warn}</div>` : ''}
       ${badge ? `<div style="margin-top:4px">${badge}</div>` : ''}
@@ -391,7 +406,7 @@ async function viewChart(sym) {
   paCard($('#xpa'), { app: 'cs', kind: 'okx', sym, name: sym, last: px.last }).catch(() => {});
   mtfCard($('#xmtf'), [['15m', '15분'], ['1H', '1시간'], ['4H', '4시간'], ['1D', '일봉']], async (k) => (await candles(sym, k, T)).cs).catch(() => {});
   liqMapCard($('#xliq'), sym).catch(() => {}); whaleCard($('#xwh'), sym).catch(() => {});
-  $('#sum').innerHTML = `<div class="card"><div class="row spread"><b style="font-size:18px">${sym} ${fmt(px.last)}</b><span class="${px.chg > 0 ? 'up' : 'down'}">${pct(px.chg)} (24시간)</span></div>
+  $('#sum').innerHTML = `<div class="card"><div class="row spread"><b style="font-size:18px">${sym} <span data-lp="${sym}" data-k="p">${fmt(px.last)}</span></b><span data-lp="${sym}" data-k="c" data-sfx=" (24시간)" class="${px.chg > 0 ? 'up' : 'down'}">${pct(px.chg)} (24시간)</span></div>
       <div class="row wrap" style="gap:4px;margin-top:6px">${scChip('🔼반등', a.upScore)}${scChip('🔽하락전환', a.dnScore)}<span class="scchip">RSI ${a.rsi.toFixed(1)}</span><span class="scchip">ATR ${a.atrPct.toFixed(2)}%</span><span class="scchip">거래량 ${a.volRatio ? a.volRatio.toFixed(1) : '-'}배</span>${fd != null ? `<span class="scchip">펀딩(8시간) ${fr(fd)}</span>` : ''}</div>
       ${calmWhy(tk) ? `<div class="warnlist" style="font-size:12px">⚠️ 안정 기준 밖 코인: ${esc(calmWhy(tk))}. 갑자기 크게 움직이거나 원하는 가격에 사고팔기 어려울 수 있습니다.</div>` : ""}<div class="muted" style="font-size:12px;margin-top:6px">${coinName(sym, T) ? esc(coinName(sym, T)) + ' · ' : ''}봉 ${EX[A.src]} ${TF[prefs.tf].label} ${cs.length}개 · 거래소 ${tk.ex.map((e) => EX[e]).join('·')}</div></div>
     <div class="card"><h2>🧱 매물대 <span class="muted">(최근 ${Math.min(200, cs.length)}봉 거래량 분포)</span></h2>
@@ -541,7 +556,7 @@ function futCard(o, T) {
   const cell = (q, f) => `<td>${q === null ? '<span class="muted">없음</span>' : f(q)}</td>`;
   const row = (label, f) => `<tr><td>${label}</td>${[o.bn, o.by, o.okx, o.gt].map((q) => cell(q, f)).join('')}</tr>`;
   const liq = g.liqL != null ? `<div style="font-size:13px;margin-top:6px">💥 24시간 청산(게이트): 롱 <b class="down">${money(g.liqL)}</b> · 숏 <b class="up">${money(g.liqS)}</b>${g.liqL + g.liqS > 0 ? ` <span class="muted">(${g.liqL > g.liqS * 1.5 ? '롱이 더 많이 청산됨 — 하락에 롱이 털림' : g.liqS > g.liqL * 1.5 ? '숏이 더 많이 청산됨 — 상승에 숏이 털림' : '양쪽 비슷'})</span>` : ''}</div>` : '';
-  return `<div class="card"><div class="row spread"><b style="font-size:16px">${o.c} <span class="muted" style="font-size:12px">${esc(coinName(o.c, T))}</span></b><span class="${o.px.chg > 0 ? 'up' : 'down'}">${fmt(o.px.last)} ${pct(o.px.chg)}</span></div>
+  return `<div class="card"><div class="row spread"><b style="font-size:16px">${o.c} <span class="muted" style="font-size:12px">${esc(coinName(o.c, T))}</span></b><span data-lp="${o.c}" class="${o.px.chg > 0 ? 'up' : 'down'}">${fmt(o.px.last)} ${pct(o.px.chg)}</span></div>
     <div style="font-size:13px;margin-top:6px;color:${rd.c}"><b>${esc(rd.t)}</b> <span class="muted">(${oiSrc[0] ? `${oiSrc[0]} 미결제 24시간 ${pct(oiSrc[1])}` : '미결제 변화 자료 없음'})</span></div>
     <div class="grid2" style="font-size:13px;margin-top:6px"><div>미결제 합계 <b>${oiSum ? money(oiSum) : '-'}</b></div><div>펀딩비 평균<span class="muted" style="font-size:11px">(8시간 환산)</span> <b class="${fAvg > 0 ? 'up' : fAvg < 0 ? 'down' : ''}">${fr(fAvg)}</b></div></div>
     <div class="tblwrap"><table class="md" style="margin-top:6px"><thead><tr><th></th><th>바이낸스</th><th>바이비트</th><th>OKX</th><th>게이트</th></tr></thead><tbody>
