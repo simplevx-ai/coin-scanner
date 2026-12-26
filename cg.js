@@ -37,7 +37,7 @@ async function cgCoinCard(host, sym) {
 }
 // 시장 화면: 지금 뜨는 코인 + 카테고리 흐름
 async function cgMarketCards(hostT, hostC, live) {
-  cached('cgTrend', 10 * 60e3, async () => { const j = await cgGet('/search/trending'); return (j.coins || []).slice(0, 10).map((x) => ({ id: x.item.id, sym: x.item.symbol, name: x.item.name, rank: x.item.market_cap_rank, chg: x.item.data && x.item.data.price_change_percentage_24h ? x.item.data.price_change_percentage_24h.usd : null })); })
+  cached('cgTrend', 10 * 60e3, async () => { const j = await cgGet('/search/trending'); if (!Array.isArray(j.coins) || !j.coins.length) throw new Error('잠시 뒤 다시'); return j.coins.slice(0, 10).map((x) => ({ id: x.item.id, sym: x.item.symbol, name: x.item.name, rank: x.item.market_cap_rank, chg: x.item.data && x.item.data.price_change_percentage_24h ? x.item.data.price_change_percentage_24h.usd : null })); })
     .then((L) => { if (!live() || !hostT) return; hostT.innerHTML = `<h2>🔥 지금 뜨는 코인 <span class="muted">(CoinGecko 검색 상위)</span></h2><div class="tblwrap"><table class="md" style="font-size:13px"><thead><tr><th>#</th><th>코인</th><th>시총 순위</th><th>24시간</th></tr></thead><tbody>${L.map((x, i) => `<tr><td>${i + 1}</td><td><a href="#/c/${esc(String(x.sym).toUpperCase())}">${esc(x.sym)}</a> <span class="muted">${esc(x.name)}</span></td><td>${x.rank || '-'}</td><td class="${x.chg > 0 ? 'up' : 'down'}">${x.chg != null ? pct(x.chg, 1) : '-'}</td></tr>`).join('')}</tbody></table></div><div class="muted" style="font-size:11px">많이 검색된 순서일 뿐 좋은 코인이라는 뜻이 아닙니다. 시가총액 순위가 낮을수록(숫자가 클수록) 변동이 큽니다. 선물 거래소에 없는 코인은 차트가 안 열릴 수 있습니다.</div>`; })
     .catch((e) => { if (live() && hostT) hostT.innerHTML = `<div class="muted" style="font-size:12px">🔥 CoinGecko: ${esc(e.message)}</div>`; });
   cached('cgCats', 15 * 60e3, async () => { const L = await cgGet('/coins/categories?order=market_cap_desc'); if (!Array.isArray(L)) throw new Error('잠시 뒤 다시'); return L.slice(0, 15).map((x) => ({ name: x.name, cap: x.market_cap, chg: x.market_cap_change_24h, vol: x.volume_24h })); })
@@ -50,7 +50,7 @@ async function coinSummary(host, live) {
   if (!host) return;
   if (!host._t) host._t = setInterval(() => { if (!host.isConnected) return clearInterval(host._t); if (document.visibilityState === 'visible') coinSummary(host, live).catch(() => {}); }, 60e3); // 실시간: 1분마다 다시
   const g = cached('cgG', 2 * 60e3, async () => { const d = (await cgGet('/global')).data; return { cap: d.total_market_cap.usd, chg: d.market_cap_change_percentage_24h_usd, vol: d.total_volume.usd, btc: d.market_cap_percentage.btc, eth: d.market_cap_percentage.eth }; }).catch(() => null);
-  const f = cached('fngS', 30 * 60e3, async () => { const j = await getJ('https://api.alternative.me/fng/?limit=2', '공포·탐욕'); return (j.data || []).map((x) => +x.value); }).catch(() => null);
+  const f = cached('fngS', 30 * 60e3, async () => { const j = await getJ('https://api.alternative.me/fng/?limit=2', '공포·탐욕'); if (!Array.isArray(j.data) || !j.data.length) throw new Error('자료 없음'); return j.data.map((x) => +x.value); }).catch(() => null);
   const o = cached('okxBtc', 60e3, async () => {
     const [fr, oi] = await Promise.all([getJ('https://www.okx.com/api/v5/public/funding-rate?instId=BTC-USDT-SWAP', 'OKX'), getJ('https://fapi.binance.com/futures/data/openInterestHist?symbol=BTCUSDT&period=1d&limit=2', '바이낸스').catch(() => null)]); // OKX rubik은 브라우저에서 막혀 바이낸스로
     const rate = fr.data && fr.data[0] ? +fr.data[0].fundingRate * 100 : null;

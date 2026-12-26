@@ -5,7 +5,7 @@
  */
 'use strict';
 
-const APP_VERSION = '1.8.3';
+const APP_VERSION = '1.8.4';
 
 /* ───────── 저장(IndexedDB 키-값) ───────── */
 const KV = (() => {
@@ -118,7 +118,8 @@ async function universe() {
   if (o.status === 'fulfilled') o.value.filter((s) => s.instCategory === '1' && s.settleCcy === 'USDT' && s.state === 'live' && /-USDT-SWAP$/.test(s.instId)).forEach((s) => add(s.instId.replace('-USDT-SWAP', ''), 'okx', s.instId));
   if (g.status === 'fulfilled' && Array.isArray(g.value)) g.value.filter((s) => !s.contract_type && s.status === 'trading' && !s.in_delisting && /_USDT$/.test(s.name)).forEach((s) => add(s.name.replace(/_USDT$/, ''), 'gt', s.name, { gtFi: +s.funding_interval || 28800 }));
   if (Object.keys(U).length < 50) throw new Error('거래소 코인 목록을 받지 못했습니다(인터넷 확인)');
-  KV.set('uni', { at: Date.now(), data: U }).catch(() => {});
+  const full = [b, y, o, g].every((x) => x.status === 'fulfilled'); // 못 받은 거래소가 있으면 12시간이 아니라 10분 뒤 다시 받음
+  KV.set('uni', { at: full ? Date.now() : Date.now() - 12 * 3600e3 + 10 * 60e3, data: U }).catch(() => {});
   return U;
 }
 
@@ -147,9 +148,15 @@ async function tickers() {
     r.range = (ex.map((e) => r[e].rg).find((v) => v != null && Number.isFinite(v))) ?? null;
     out[c] = r;
   }
+  if (!Object.keys(out).length) throw new Error('거래소 시세를 받지 못했습니다(인터넷 확인)'); // 빈 결과를 저장하면 1분 동안 빈 화면이 됨
   const data = { t: out, ok: { bn: !!Object.keys(B).length, by: !!Object.keys(Y).length, okx: !!Object.keys(O).length, gt: !!Object.keys(G).length }, at: Date.now() };
   KV.set('tk', { at: Date.now(), data }).catch(() => {});
   return data;
+}
+// 차트·선물 지표: 시세가 늦으면 빈 화면 대신 '받는 중'을 먼저 보여 줌
+async function tickersWait(live) {
+  const t = setTimeout(() => { if (live()) view().innerHTML = '<div class="card"><div class="muted">거래소 시세를 받는 중… (처음엔 10~20초)</div></div>'; }, 300);
+  try { return await tickers(); } finally { clearTimeout(t); }
 }
 const byVol = (T) => Object.keys(T.t).sort((a, b) => T.t[b].vol - T.t[a].vol);
 // 안정적으로 매매할 만한 코인만: 거래가 충분하고 하루 움직임이 지나치지 않은 것(검색·순위·스캐너 모두 이 기준)
@@ -181,7 +188,7 @@ async function candlesFrom(c, src, tf) {
   else cs = fromGate(await gtGet(`/futures/usdt/candlesticks?contract=${u.gt}&interval=${f.gt}&limit=300`), f.ms);
   const k = u[src + 'K'] || 1;
   if (k !== 1) cs = cs.map((x) => ({ t: x.t, o: x.o / k, h: x.h / k, l: x.l / k, c: x.c / k, v: x.v * k }));
-  KV.set(key, { at: Date.now(), data: cs }).catch(() => {});
+  if (cs.length) KV.set(key, { at: Date.now(), data: cs }).catch(() => {});
   return cs;
 }
 // 바이낸스 → 바이비트 → OKX → 게이트 순. 봉이 40개 미만이면 다음 거래소
@@ -221,18 +228,21 @@ const routes = [
   [/^#\/t$/, 'calc', () => viewCalc()],
 ];
 let renderGen = 0; // 화면이 바뀌면 늦게 끝난 이전 화면의 오류는 버림
+const RETRY = '<div style="margin-top:8px"><button class="btn small" type="button" onclick="render()">다시 시도</button></div>'; // 못 받았을 때 붙이는 단추
 async function render() {
   const gen = ++renderGen;
   const h = (location.hash || '#/').split('?')[0];
   for (const [re, tab, fn] of routes) {
     const m = h.match(re);
-    if (m) { document.querySelectorAll('.tabs a').forEach((a) => a.classList.toggle('on', a.dataset.tab === tab)); try { await fn(m); } catch (e) { console.error(e); if (gen !== renderGen) return; view().innerHTML = `<div class="card errbox">오류: ${esc(e.message)}</div>`; } return; }
+    if (m) { document.querySelectorAll('.tabs a').forEach((a) => a.classList.toggle('on', a.dataset.tab === tab)); try { await fn(m); } catch (e) { console.error(e); if (gen !== renderGen) return; view().innerHTML = `<div class="card errbox">오류: ${esc(e.message)}${RETRY}</div>`; } return; }
   }
   location.hash = '#/';
 }
 window.addEventListener('hashchange', () => { render(); window.scrollTo(0, 0); });
-// 실시간: 화면에 보이는 가격 칸(data-lp)만 15초마다 바이낸스(안 되면 OKX) 한 번 요청으로 새로 바꿈
-setInterval(async () => {
+// 실시간: 화면에 보이는 가격 칸(data-lp)만 15초마다 바이낸스(안 되면 OKX) 한 번 요청으로 새로 바꿈(앞 요청이 아직이면 건너뜀)
+let lpBusy = false;
+setInterval(async () => { if (lpBusy) return; lpBusy = true; try { await lpTick(); } catch { /* 다음에 */ } finally { lpBusy = false; } }, 15e3);
+async function lpTick() {
   const els = [...document.querySelectorAll('[data-lp]')];
   if (!els.length || document.visibilityState !== 'visible') return;
   const U = await universe().catch(() => null); if (!U) return;
@@ -245,7 +255,7 @@ setInterval(async () => {
     if (k !== 'p') el.className = chg > 0 ? 'up' : chg < 0 ? 'down' : '';
     el.textContent = k === 'p' ? fmt(last) : k === 'c' ? pct(chg) + (el.dataset.sfx || '') : `${fmt(last)} ${pct(chg)}`;
   });
-}, 15e3);
+}
 $('#backBtn').addEventListener('click', () => (history.length > 1 ? history.back() : (location.hash = '#/')));
 const DISC = '📘 정해진 조건으로 계산한 공부용 정보입니다. 매수·매도 추천이 아니며 <b>자동 주문은 하지 않습니다</b>. 코인 선물은 변동이 커서 레버리지를 쓰면 짧은 시간에 강제 청산되거나 손실이 원금보다 커질 수 있습니다.';
 const scChip = (label, s) => `<span class="scchip s${Math.min(s, 4)}">${label} ${s}/5 ${SCAN.strength(s)}</span>`;
@@ -292,7 +302,7 @@ async function viewScan() {
   view().querySelectorAll('[name=tf]').forEach((r) => { r.onchange = async () => { prefs.tf = r.value; await KV.set('scanPrefs', prefs); viewScan(); }; });
   view().querySelectorAll('[data-sort]').forEach((b) => { b.onclick = async () => { prefs.sort = b.dataset.sort; await KV.set('scanPrefs', prefs); view().querySelectorAll('[data-sort]').forEach((x) => x.classList.toggle('on', x === b)); if (typeof drawList === 'function') drawList(); }; });
 
-  let T; try { T = await tickers(); } catch (e) { if (live()) $('#list').innerHTML = `<div class="card errbox">${esc(e.message)}</div>`; return; }
+  let T; try { T = await tickers(); } catch (e) { if (live()) { $('#list').innerHTML = `<div class="card errbox">${esc(e.message)}${RETRY}</div>`; $('#mkt').innerHTML = '<div class="muted">시장 방향: 시세를 받지 못해 계산하지 못했습니다.</div>'; } return; }
   if (!live()) return;
   const all = byVol(T);
   const calm = all.filter((c) => isCalm(T.t[c])), skipped = all.slice(0, 40).filter((c) => !isCalm(T.t[c]));
@@ -325,7 +335,7 @@ async function viewScan() {
     if (prefs.sort === 'strong') head = `<div class="muted" style="font-size:13px;margin-bottom:8px">기본 점수 4 이상 + 추가 확인 5가지 중 3가지 이상인 코인만 보여 줍니다.${L.length ? '' : '<br><b>지금은 강한 신호가 없습니다.</b> 확인이 덜 된 신호는 반등·하락 전환 목록에서 보세요.'}</div>`;
     if (prefs.sort === 'spike') head = `<div class="muted" style="font-size:13px;margin-bottom:8px">2배 이상 급증: ${L.filter((x) => x.a.volRatio >= 2).map((x) => `${x.s} ${x.a.volRatio.toFixed(1)}배(${x.a.price >= x.a.open ? '양봉' : '음봉'})`).join(', ') || '없음'}</div>`;
     const failed = syms.length - ok.length;
-    $('#list').innerHTML = `<div class="card"><h2>${SORTS[prefs.sort] || ''} <span class="muted">(${L.length}개 · ${TF[prefs.tf].label})</span></h2>${head}${L.map((x, i) => scanRow(x, i, prefs.sort, T)).join('') || (prefs.sort === 'strong' ? '' : '<div class="muted">코인이 없습니다.</div>')}${failed > 0 ? `<div class="muted" style="font-size:12px;margin-top:6px">봉이 부족하거나 받지 못한 코인 ${failed}개는 뺐습니다(새로 상장된 코인 등).</div>` : ''}${skipNote.length ? `<details style="margin-top:6px"><summary class="muted" style="font-size:12px">🚫 변동성이 크거나 거래가 적어 뺀 코인 ${skipNote.length}개</summary><div class="muted" style="font-size:12px;margin-top:4px">${skipNote.map(esc).join(' · ')}</div></details>` : ''}</div>`;
+    $('#list').innerHTML = `<div class="card"><h2>${SORTS[prefs.sort] || ''} <span class="muted">(${L.length}개 · ${TF[prefs.tf].label})</span></h2>${head}${L.map((x, i) => scanRow(x, i, prefs.sort, T)).join('') || (syms.length && !ok.length ? `<div class="muted">봉을 받지 못했습니다(인터넷 확인).${RETRY}</div>` : prefs.sort === 'strong' ? '' : '<div class="muted">코인이 없습니다.</div>')}${failed > 0 ? `<div class="muted" style="font-size:12px;margin-top:6px">봉이 부족하거나 받지 못한 코인 ${failed}개는 뺐습니다(새로 상장된 코인 등).</div>` : ''}${skipNote.length ? `<details style="margin-top:6px"><summary class="muted" style="font-size:12px">🚫 변동성이 크거나 거래가 적어 뺀 코인 ${skipNote.length}개</summary><div class="muted" style="font-size:12px;margin-top:4px">${skipNote.map(esc).join(' · ')}</div></details>` : ''}</div>`;
   };
   drawList();
   const mk = await pool(['BTC', 'ETH'], 2, async (s) => ({ s, d: SCAN.analyze((await candles(s, '1D', T)).cs, { daily: true }) }));
@@ -375,7 +385,7 @@ async function viewChart(sym) {
   const live = takeView();
   setTitle(`📈 ${sym} 차트·매물대`);
   const prefs = await KV.get('chartPrefs', { tf: '1H' }); if (!TF[prefs.tf]) prefs.tf = '1H';
-  const T = await tickers();
+  const T = await tickersWait(live);
   if (!live()) return;
   if (T.t[sym]) { KV.set('lastChart', sym).then(setChartTab).catch(() => {}); }
   const views = await KV.get('views', {}); if (T.t[sym]) { views[sym] = (views[sym] || 0) + 1; KV.set('views', views).catch(() => {}); }
@@ -393,9 +403,9 @@ async function viewChart(sym) {
   cgCoinCard($('#cgc'), sym);
   bindSearch('csearch', T, (c) => { location.hash = '#/c/' + c; });
   // 분류를 누르면 그 분류의 첫 코인 차트로(지금 코인이 그 분류에 있으면 그대로)
-  view().querySelectorAll('[data-ccat]').forEach((b) => { b.onclick = async () => { const c = b.dataset.ccat; await KV.set('chartCat', c); if (CL[c].includes(sym)) viewChart(sym); else if (CL[c].length) location.hash = '#/c/' + CL[c][0]; else { view().querySelectorAll('[data-ccat]').forEach((x) => x.classList.toggle('on', x === b)); $('#csyms').innerHTML = '<span class="muted" style="font-size:13px">아직 본 코인이 없습니다. 차트를 열어 보면 여기 모입니다.</span>'; } }; });
-  view().querySelectorAll('[name=tf]').forEach((r) => { r.onchange = async () => { prefs.tf = r.value; await KV.set('chartPrefs', prefs); viewChart(sym); }; });
-  let A; try { A = await candles(sym, prefs.tf, T); } catch (e) { if (live()) $('#sum').innerHTML = `<div class="card errbox">${esc(e.message)}</div>`; return; }
+  view().querySelectorAll('[data-ccat]').forEach((b) => { b.onclick = async () => { const c = b.dataset.ccat; await KV.set('chartCat', c); if (CL[c].includes(sym)) render(); else if (CL[c].length) location.hash = '#/c/' + CL[c][0]; else { view().querySelectorAll('[data-ccat]').forEach((x) => x.classList.toggle('on', x === b)); $('#csyms').innerHTML = '<span class="muted" style="font-size:13px">아직 본 코인이 없습니다. 차트를 열어 보면 여기 모입니다.</span>'; } }; });
+  view().querySelectorAll('[name=tf]').forEach((r) => { r.onchange = async () => { prefs.tf = r.value; await KV.set('chartPrefs', prefs); render(); }; });
+  let A; try { A = await candles(sym, prefs.tf, T); } catch (e) { if (live()) $('#sum').innerHTML = `<div class="card errbox">${esc(e.message)}${RETRY}</div>`; return; }
   if (!live()) return;
   const cs = A.cs, a = SCAN.analyze(cs, { dayStart: dayStartUtc(), daily: prefs.tf === '1D' });
   if (a.error) { $('#sum').innerHTML = `<div class="card errbox">${esc(a.error)} — 새로 상장된 코인이면 봉이 모자랄 수 있습니다. 더 짧은 봉(15분·30분)으로 보세요.</div>`; return; }
@@ -479,7 +489,7 @@ async function futShared() {
   if (p.status === 'fulfilled' && Array.isArray(p.value)) p.value.forEach((r) => { data.prem[r.symbol] = { mark: +r.markPrice, index: +r.indexPrice, f: r.lastFundingRate === '' ? null : +r.lastFundingRate, next: +r.nextFundingTime }; });
   if (oi.status === 'fulfilled') oi.value.forEach((r) => { data.okOi[r.instId] = +r.oiUsd; });
   if (mk.status === 'fulfilled') mk.value.forEach((r) => { data.okMark[r.instId] = +r.markPx; });
-  KV.set('fsh', { at: Date.now(), data }).catch(() => {});
+  if (Object.keys(data.prem).length || Object.keys(data.okOi).length) KV.set('fsh', { at: Date.now(), data }).catch(() => {}); // 못 받은 빈 자료는 저장하지 않음
   return data;
 }
 async function futCoin(c, T, U, sh) {
@@ -521,7 +531,7 @@ async function futCoin(c, T, U, sh) {
     }).catch(() => {}));
   }
   await Promise.all(jobs);
-  KV.set(key, { at: Date.now(), data: o }).catch(() => {});
+  if ([o.bn, o.by, o.gt].some((x) => x && (x.oiChg != null || x.ls != null)) || (o.okx && o.okx.funding != null)) KV.set(key, { at: Date.now(), data: o }).catch(() => {}); // 새로 받은 것이 하나라도 있을 때만 저장
   return o;
 }
 // 가격과 미결제(계약 수) 변화로 지금 무슨 일이 일어나는지
@@ -574,7 +584,7 @@ function futCard(o, T) {
 async function viewFut(one) {
   const live = takeView();
   setTitle(one ? `🧭 ${one} 선물 지표` : '🧭 선물 지표', !!one);
-  const T = await tickers();
+  const T = await tickersWait(live);
   if (!live()) return;
   if (one && !T.t[one]) { view().innerHTML = `<div class="card errbox">${esc(one)}: 4개 거래소 무기한 선물에 없는 코인입니다.</div>`; return; }
   const list = one ? [one] : FUT_SYMS.filter((c) => T.t[c]);
@@ -592,7 +602,7 @@ async function viewFut(one) {
       <li>OKX의 롱숏 통계는 브라우저에서 막혀 있어 '-'로 나옵니다. '없음'은 그 거래소에 그 코인 선물이 없다는 뜻입니다.</li></ul></details></div>
     <div class="disc">${DISC}</div>`;
   bindSearch('fsearch', T, (c) => { location.hash = '#/f/' + c; });
-  let U, sh; try { [U, sh] = await Promise.all([universe(), futShared()]); } catch (e) { if (live()) $('#fut').innerHTML = `<div class="card errbox">${esc(e.message)}</div>`; return; }
+  let U, sh; try { [U, sh] = await Promise.all([universe(), futShared()]); } catch (e) { if (live()) $('#fut').innerHTML = `<div class="card errbox">${esc(e.message)}${RETRY}</div>`; return; }
   if (!live()) return;
   if (!one) $('#fund').innerHTML = fundBoard(T, U, sh);
   const R = await pool(list, 3, (c) => futCoin(c, T, U, sh));
@@ -640,12 +650,12 @@ async function viewMarket() {
   coinSummary($('#msum'), live);
   newsCard($('#xnews')).catch(() => {}); etfCard($('#xetf')).catch(() => {}); econCard($('#xecon')).catch(() => {}); liqAlertCard($('#xliqA')).catch(() => {});
   cgMarketCards($('#cgTr'), $('#cgCat'), live);
-  cached('fng', 30 * 60e3, async () => { const j = await getJ('https://api.alternative.me/fng/?limit=31', '공포·탐욕 지수'); return (j.data || []).map((d) => ({ v: +d.value, c: d.value_classification, t: +d.timestamp * 1000 })); })
+  cached('fng', 30 * 60e3, async () => { const j = await getJ('https://api.alternative.me/fng/?limit=31', '공포·탐욕 지수'); if (!Array.isArray(j.data) || !j.data.length) throw new Error('공포·탐욕 지수: 잠시 뒤 다시'); return j.data.map((d) => ({ v: +d.value, c: d.value_classification, t: +d.timestamp * 1000 })); })
     .then((L) => { if (live()) $('#fng').innerHTML = fngCard(L); }).catch((e) => { if (live()) $('#fng').innerHTML = `<div class="errbox" style="margin-top:0">${esc(e.message)}</div>`; });
   cached('cg', 10 * 60e3, async () => { const j = await getJ('https://api.coingecko.com/api/v3/global', 'CoinGecko'); const d = j.data; if (!d) throw new Error('CoinGecko: 잠시 뒤 다시(요청 제한)'); return { cap: d.total_market_cap.usd, vol: d.total_volume.usd, chg: d.market_cap_change_percentage_24h_usd, btc: d.market_cap_percentage.btc, eth: d.market_cap_percentage.eth }; })
     .then((d) => { if (live()) $('#cap').innerHTML = `<h2>🌐 전체 코인 시장</h2><div class="grid2" style="font-size:14px"><div>시가총액 <b>${money(d.cap)}</b> <span class="${d.chg > 0 ? 'up' : 'down'}">${pct(d.chg)}</span></div><div>24시간 거래 <b>${money(d.vol)}</b></div><div>비트코인 도미넌스 <b>${d.btc.toFixed(1)}%</b></div><div>이더리움 비중 <b>${d.eth.toFixed(1)}%</b></div></div>`; })
     .catch((e) => { if (live()) $('#cap').innerHTML = `<div class="errbox" style="margin-top:0">${esc(e.message)}</div>`; });
-  let T; try { T = await tickers(); } catch (e) { if (live()) { $('#reg').innerHTML = `<div class="card errbox">${esc(e.message)}</div>`; $('#alt').hidden = true; } return; }
+  let T; try { T = await tickers(); } catch (e) { if (live()) { $('#reg').innerHTML = `<div class="card errbox">${esc(e.message)}${RETRY}</div>`; $('#alt').hidden = true; } return; }
   if (!live()) return;
   $('#alt').innerHTML = altCard(T);
   const R = await pool(['BTC', 'ETH'], 2, async (c) => { const A = await candles(c, '1D', T); return { c, rs: NQ.regimeSeries(A.cs).filter(Boolean), a: SCAN.analyze(A.cs, { daily: true }) }; });
@@ -775,7 +785,7 @@ async function viewCalc() {
     catch (err) { e.target.checked = !e.target.checked; alert('저장 실패: ' + err.message); }
   };
   $('#cg_key').value = CG_KEY;
-  $('#cg_save').onclick = async () => { const k = $('#cg_key').value.trim(); if (k && !/^CG-[w-]{10,60}$/.test(k)) { $('#cg_res').textContent = '키는 CG-로 시작합니다'; return; } CG_KEY = k; await KV.set('cgKey', k); await KV.set('cgTop', null); $('#cg_res').textContent = '확인 중…'; try { await cgGet('/ping'); $('#cg_res').textContent = k ? '✅ 키 저장·연결 확인' : '✅ 키 없이 사용'; } catch (e) { $('#cg_res').textContent = '연결 실패: ' + e.message; } };
+  $('#cg_save').onclick = async () => { const k = $('#cg_key').value.trim(); if (k && !/^CG-[\w-]{10,60}$/.test(k)) { $('#cg_res').textContent = '키는 CG-로 시작합니다'; return; } CG_KEY = k; await KV.set('cgKey', k); await KV.set('cgTop', null); $('#cg_res').textContent = '확인 중…'; try { await cgGet('/ping'); $('#cg_res').textContent = k ? '✅ 키 저장·연결 확인' : '✅ 키 없이 사용'; } catch (e) { $('#cg_res').textContent = '연결 실패: ' + e.message; } };
   $('#r_save').onclick = async () => {
     const url = $('#r_url').value.trim(), key = $('#r_key').value.trim(), res = (h) => { $('#r_res').innerHTML = h; };
     if (!/^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(url)) { alert('주소는 https://script.google.com/macros/s/…/exec 모양이어야 합니다'); return; }
